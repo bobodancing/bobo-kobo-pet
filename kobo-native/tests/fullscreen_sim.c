@@ -69,6 +69,7 @@ enum { FULL=1, DIGITS=2, PROGRESS=4, SCENE=8, WAIT=16, STATUS=32, ACTIONS=64, DE
        ROOM_NAV=256, CONTEXT=512, MENU=1024 };
 static int regions, last_scene, last_pet, reaches, presses, motion_refreshes;
 static int market_headers, market_cards[6], market_footers, market_walk_refreshes, market_calls, market_test;
+static int detail_calls, detail_test, detail_updates;
 static int64_t market_ready_at;
 static int64_t bobo_ready_at;
 static int bobo_test, bobo_revision;
@@ -109,6 +110,11 @@ static int refresh_region(const struct screen *screen,int full,unsigned x,unsign
     else if (y==ROOM_WAIT_Y) {
         CHECK(x==424 && r==600 && b==ROOM_WAIT_Y+44); regions|=WAIT;
     } else if (y==0 && x==0 && r==WIDTH && b==112) ++market_headers;
+    else if (detail_test && x==0 && r==WIDTH && ((y==112 && (b==320 || b==800)) ||
+             (y==320 && b==712) || (y==712 && b==800) || (y==800 && b==HEIGHT))) {
+        CHECK(!full);
+        ++detail_updates;
+    }
     else if (y==MARKET_FOOTER_Y && r==WIDTH && b==HEIGHT) {
         CHECK(x==MARKET_OFFLINE_X);
         ++market_footers;
@@ -193,17 +199,49 @@ static int market_connect(struct market *market,int64_t now)
     market_ready_at=now+(market_calls==6?3000:20);
     return 3;
 }
+static int detail_connect(struct market *detail,int slot,int64_t now)
+{
+    CHECK(detail_test && slot==0 && strlen(detail->revision)==64);
+    ++detail_calls;
+    detail->count=-1;
+    detail->next=now+MARKET_INTERVAL;
+    detail->due=now+3500;
+    detail->fd=3;
+    market_ready_at=now+20;
+    return 3;
+}
 static void change_one_card(uint8_t *bits)
 {
     bits[150*(WIDTH/8)+40/8]^=0x80;
 }
+static void make_detail_bitmap(uint8_t *bits,int revision)
+{
+    CHECK(asset(-1,"boboview-detail-loading",bits)==0);
+    bits[150*(WIDTH/8)+40/8]^=0x80;
+    bits[760*(WIDTH/8)+40/8]^=0x80;
+    if (revision==2)
+        bits[420*(WIDTH/8)+40/8]^=0x80;
+}
 static int market_exchange(struct market *market,int64_t now,const uint8_t **frame)
 {
     CHECK(now>=market_ready_at);
+    if (market->count==-1) {
+        market->pending=detail_calls==2;
+        if (detail_calls==1 || detail_calls==4) return -1;
+        if (detail_calls==5) return 1;
+        make_detail_bitmap((uint8_t *)market->reply,detail_calls-1);
+        *frame=(const uint8_t *)market->reply;
+        return 2;
+    }
+    if (detail_test) {
+        memset(market->revision,'a',64);
+        market->revision[64]='\0';
+        market->count=1;
+    }
     if (market_calls==3) return -1;
     if (market_calls==4) return 1;
     CHECK(asset(-1,"boboview-demo",(uint8_t *)market->reply)==0);
-    if (market_calls>=2) change_one_card((uint8_t *)market->reply);
+    if (!detail_test && market_calls>=2) change_one_card((uint8_t *)market->reply);
     *frame=(const uint8_t *)market->reply;
     return 2;
 }
@@ -599,6 +637,20 @@ static const struct action_event market_events[] = {
     ROOM_VIEW(304300,1,20,1,0,"room-bobo-study",-1),
     TAP(304400,92,50),TAP(304500,550,50)
 };
+#define DETAIL_VIEW(t,s,offline,updates,dirty) \
+    {.at=t,.x=-1,.pan=MARKET_DETAIL,.strip=s,.wait=offline,.progress=updates,.region_mask=dirty}
+static const struct action_event detail_events[] = {
+    TAP(1200,134,50),MARKET_VIEW(1240,"boboview-demo",0,0,6,1),
+    TAP(1300,450,170),MARKET_VIEW(1325,"boboview-demo",0,0,0,0),
+    TAP(1350,170,170),DETAIL_VIEW(1360,0,0,0,FULL),
+    DETAIL_VIEW(1400,0,1,1,0),
+    DETAIL_VIEW(9450,1,0,3,0),
+    DETAIL_VIEW(11250,2,0,1,0),
+    DETAIL_VIEW(71260,2,1,0,0),
+    DETAIL_VIEW(79300,2,0,0,0),
+    TAP(79400,530,52),MARKET_VIEW(79460,"boboview-demo",0,0,0,0),
+    TAP(79500,530,52),TAP(79600,550,50)
+};
 static const struct action_event market_demo_events[] = {
     TAP(1200,134,50),MARKET_WALK_VIEW(1250,"boboview-demo",0,0,24,0,-1,0),
     TAP(1300,300,560),MARKET_VIEW(1350,"boboview-demo",0,0,0,0),
@@ -787,6 +839,20 @@ static int poll(struct pollfd *readers,unsigned count,int timeout)
                 CHECK(e->region_mask&SCENE ? motion_refreshes >= 1 : motion_refreshes == 0);
         } else if (e->pan==MARKET) {
             check_market(e);
+        } else if (e->pan==MARKET_DETAIL) {
+            if (e->strip) {
+                make_detail_bitmap(expected,e->strip);
+                if (e->wait) {
+                    static uint8_t offline[FRAME_BYTES];
+                    CHECK(asset(-1,"boboview-detail-offline",offline)==0);
+                    copy_tile(expected,offline,MARKET_OFFLINE_X,MARKET_FOOTER_Y,
+                              MARKET_OFFLINE_X,MARKET_FOOTER_Y,WIDTH-MARKET_OFFLINE_X,HEIGHT-MARKET_FOOTER_Y);
+                }
+            } else {
+                CHECK(asset(-1,e->wait?"boboview-detail-offline":"boboview-detail-loading",expected)==0);
+            }
+            CHECK(detail_updates==e->progress);
+            check_pixels(expected,0,HEIGHT);
         } else if (e->sprite==3) {
             check_desk();
             CHECK(note_refreshes==e->minutes);
@@ -823,7 +889,7 @@ static int poll(struct pollfd *readers,unsigned count,int timeout)
         reply_refreshes=0;
         note_refreshes=0;
         usage_refreshes=dialog_refreshes=0;
-        market_headers=market_footers=market_walk_refreshes=0;
+        market_headers=market_footers=market_walk_refreshes=detail_updates=0;
         memset(market_cards,0,sizeof market_cards);
         return 0;
     }
@@ -988,6 +1054,8 @@ EXPORT(test) int test(int demo,int rotate,int english)
     reaches=presses=0;
     market_headers=market_footers=market_walk_refreshes=market_calls=0;
     market_test=demo==3;
+    detail_test=demo==10;
+    detail_calls=detail_updates=0;
     bobo_test=demo==5;
     reply_test=demo==7;
     note_test=demo==8;
@@ -997,9 +1065,10 @@ EXPORT(test) int test(int demo,int rotate,int english)
     bobo_revision=0;
     memset(market_cards,0,sizeof market_cards);
     event_index=0;
-    events=demo==9?rhythm_events:note_test?note_events:reply_test?reply_events:demo==6?default_pet_events:bobo_test?bobo_events:demo==4?market_demo_events:demo==3?market_events:
+    events=detail_test?detail_events:demo==9?rhythm_events:note_test?note_events:reply_test?reply_events:demo==6?default_pet_events:bobo_test?bobo_events:demo==4?market_demo_events:demo==3?market_events:
            demo==2?work_events:demo?demo_events:live;
-    event_count=demo==9?sizeof rhythm_events/sizeof *rhythm_events:
+    event_count=detail_test?sizeof detail_events/sizeof *detail_events:
+                demo==9?sizeof rhythm_events/sizeof *rhythm_events:
                 note_test?sizeof note_events/sizeof *note_events:
                 reply_test?sizeof reply_events/sizeof *reply_events:
                 demo==6?sizeof default_pet_events/sizeof *default_pet_events:
@@ -1011,12 +1080,13 @@ EXPORT(test) int test(int demo,int rotate,int english)
     struct screen fake={{sizeof pixels[0]},{rotate},(uint8_t *)pixels};
     CHECK(asset(-1,"toolbar",atlas_copy)==0);
     CHECK(asset(-1,"room-ui",room_tiles)==0);
-    int offline_demo=demo!=0 && demo!=3 && !bobo_test && !reply_test && !note_test;
+    int offline_demo=demo!=0 && demo!=3 && !detail_test && !bobo_test && !reply_test && !note_test;
     int pet=demo==2?0:DEFAULT_PET;
     CHECK(local_frame("",pet,offline_demo?"working":bobo_test?"idle":"offline",base_bits)==0);
     CHECK(display_loop(&fake,1,-1,"",offline_demo,pet,base_bits)==0);
     if (demo==3) CHECK(market_calls==6);
     if (demo==4) CHECK(market_calls==0);
+    if (detail_test) CHECK(detail_calls==5);
     CHECK(event_index==event_count);
     if (demo==2) CHECK(reaches==1 && presses==2);
     return 0;

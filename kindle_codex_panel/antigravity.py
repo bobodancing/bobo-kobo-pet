@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic, time
 
-from .agents import PendingQuestion
+from .agents import PendingQuestion, question_has_choices
 from .model import project_from_cwd
 
 
@@ -104,9 +104,14 @@ def _question(path):
             asked = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
         except (AttributeError, OSError, ValueError, OverflowError):
             continue
-        pending = asked
+        reason = ""
+        if ask is not None and question_has_choices(calls[ask].get("args")):
+            reason = "choices"
+        elif pending is not None and status == "WAITING_FOR_USER":
+            reason = pending.reason
+        pending = PendingQuestion(asked, "antigravity", project, reason)
         clear_at = step + 1 + (ask or 0) if step is not None else None
-    return PendingQuestion(pending, "antigravity", project) if pending is not None else None
+    return pending
 
 
 class AntigravityQuestions:

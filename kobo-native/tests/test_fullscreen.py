@@ -46,7 +46,7 @@ const {instance} = await WebAssembly.instantiate(bytes, {env: {
         const variant = Buffer.from(memory.subarray(name, memory.indexOf(0, name))).toString();
         const prefix = pet < 0 ? "" : pet ? "striped-mouse-" : "rice-mouse-";
         const needsEnglish = pet === 1 && /^(idle|working|waiting_approval|done|offline)$/.test(variant) ||
-            pet < 0 && /^(room-ui|room-bobo-(?:ready|approach|opening|study|closing|closed|stretch|rest)|boboview-(?:demo|empty|offline))$/.test(variant);
+            pet < 0 && /^(room-ui|room-bobo-(?:ready|approach|opening|study|closing|closed|stretch|rest)|boboview-(?:demo|empty|offline|detail-loading|detail-offline))$/.test(variant);
         const path = "kobo-native/fullscreen/" + prefix + variant + (english && needsEnglish ? "-en" : "") + ".pbm";
         if (!cache.has(path)) {
             const data = fs.readFileSync(path);
@@ -64,11 +64,12 @@ const {instance} = await WebAssembly.instantiate(bytes, {env: {
         return 0;
     }
 }});
-for (const locale of ["zh-TW", "en"]) for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8, 9]) for (const rotation of [0, 2]) {
+for (const locale of ["zh-TW", "en"]) for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10]) for (const rotation of [0, 2]) {
     if (locale === "en" && demo === 2) continue; // Rice is hidden from the current app.
     english = locale === "en";
     instance.exports.test(demo, rotation, english);
-    console.log("Passed", demo === 9 ? "Pomodoro presets, four rounds and long break" :
+    console.log("Passed", demo === 10 ? "boboView detail, empty tap and network recovery" :
+                          demo === 9 ? "Pomodoro presets, four rounds and long break" :
                           demo === 8 ? "Desk note toggle, reply position and state changes" :
                           demo === 7 ? "Inline reply gestures, local refresh and stale responses" :
                           demo === 6 ? "Bobo startup, direct timer shortcut and return" :

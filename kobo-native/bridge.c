@@ -170,6 +170,16 @@ int open_boboview_frame(const char *etag, char *request, size_t capacity)
                              etag, request, capacity);
 }
 
+int open_boboview_detail(int slot, const char *revision, const char *etag, char *request, size_t capacity)
+{
+    if (slot < 0 || slot >= 6 || strlen(revision) != 64 || strspn(revision, "0123456789abcdef") != 64)
+        return -1;
+    char asset[128];
+    int length = snprintf(asset, sizeof asset, "boboview-detail.pbm?slot=%d&revision=%s&lang=%s",
+                          slot, revision, english ? "en" : "zh-TW");
+    return length > 0 && (size_t)length < sizeof asset ? open_polled_frame(asset, etag, request, capacity) : -1;
+}
+
 int open_desk_frame(int pet, const char *id, int page, int show_note,
                     const char *etag, char *request, size_t capacity)
 {

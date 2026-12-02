@@ -15,7 +15,7 @@ import install_kobo
 from start_windows import PAIRING_FILE, discover_interfaces
 
 from .agents import AGENT_NAMES
-from .boboview import WatchlistFile, selections
+from .boboview import WatchlistFile, item_payload, price_rule, selections
 from .boboview_sources import Providers
 from .i18n import LANGUAGES, console_text
 from .windows_integrations import endpoint, find_kobos, last_pairing, pairing_url, remember_pairing, write_pairing
@@ -641,6 +641,8 @@ class Console:
         tools = row(section, SURFACE)
         self.control(ttk.Button, tools, text="上移", command=lambda: self.edit_list("up")).pack(side="left", padx=(0, 6))
         self.control(ttk.Button, tools, text="下移", command=lambda: self.edit_list("down")).pack(side="left", padx=(0, 6))
+        self.alert_button = self.control(ttk.Button, tools, text="到價條件", command=self.edit_alert)
+        self.alert_button.pack(side="left", padx=(0, 6))
         self.count = tk.StringVar()
         self.label(tools, variable=self.count, bg=SURFACE, color=MUTED).pack(side="left", padx=(4, 8))
         self.list_save = self.control(ttk.Button, tools, text="儲存清單", style="Primary.TButton", command=self.save_list)
@@ -678,6 +680,10 @@ class Console:
             if item:
                 market = self.word(MARKETS[item["market"]])
                 caption = f"{item['symbol']}\n{item.get('name') or market} · {market}"
+                if item.get("alert"):
+                    alarm = item["alert"]
+                    operator = ">=" if alarm["operator"] == "gte" else "<="
+                    caption += f"\n{self.word('到價條件')} {operator} {alarm['price']}"
             else:
                 caption = self.word("未設定")
             selected = index == self.selected
@@ -685,10 +691,12 @@ class Console:
                            bg=TINT if selected else WHITE, activebackground=TINT,
                            highlightbackground=ACCENT if selected else LINE)
         self.count.set(f"{len(self.items)} / 6")
-        self.list_save.configure(state="normal" if self.revision and not ({"watchload", "watchsave"} & self.pending) else "disabled")
+        can_edit = self.revision and not ({"watchload", "watchsave"} & self.pending)
+        self.list_save.configure(state="normal" if can_edit else "disabled")
+        self.alert_button.configure(state="normal" if can_edit and self.selected < len(self.items) else "disabled")
 
     def set_list(self, items):
-        self.items = [asdict(item) for item in items]
+        self.items = [item_payload(item) for item in items]
         self.revision = self.manifest.revision(items)
         self.selected = min(self.selected, max(0, len(self.items) - 1))
         self.render_list()
@@ -697,6 +705,51 @@ class Console:
         if "watchsave" in self.pending:
             return
         self.job("watchload", self.manifest.load, self.set_list)
+
+    def edit_alert(self):
+        if not self.revision or self.selected >= len(self.items) or {"watchload", "watchsave"} & self.pending:
+            return
+        slot = self.selected
+        item = self.items[slot]
+        window = tk.Toplevel(self.root)
+        window.title(f"{self.word('到價條件')} · {item['symbol']}")
+        window.transient(self.root)
+        settings = card(window)
+        settings.pack(fill="both", expand=True, padx=12, pady=12)
+        fields = row(settings)
+        fields.pack(fill="x")
+        alarm = item.get("alert") or {}
+        operator = ttk.Combobox(fields, values=(">=", "<="), state="readonly", width=4)
+        operator.current(1 if alarm.get("operator") == "lte" else 0)
+        operator.pack(side="left", padx=(0, 6))
+        price = ttk.Entry(fields, width=19)
+        price.insert(0, alarm.get("price", ""))
+        price.pack(side="left", fill="x", expand=True)
+        self.label(fields, item.get("currency", ""), size=10).pack(side="left", padx=(6, 0))
+
+        def apply(raw):
+            try:
+                rule = price_rule(raw)
+            except ValueError as error:
+                self.show_error("到價條件", str(error), parent=window)
+                return
+            self.items[slot] = {**item, "alert": asdict(rule) if rule else None}
+            self.render_list()
+            self.feedback.set("到價條件已更新，請儲存清單。")
+            window.destroy()
+
+        def save():
+            apply({"operator": "lte" if operator.current() == 1 else "gte", "price": price.get()})
+
+        actions = row(settings)
+        actions.pack(fill="x", pady=(10, 0))
+        self.control(ttk.Button, actions, text="清除", command=lambda: apply(None)).pack(side="left")
+        self.control(ttk.Button, actions, text="儲存設定", command=save).pack(side="right")
+        price.bind("<Return>", lambda _: save())
+        window.bind("<Escape>", lambda _: window.destroy())
+        window.wait_visibility()
+        window.grab_set()
+        price.focus_set()
 
     def edit_list(self, action):
         if not self.revision or {"watchsave", "watchload"} & self.pending:

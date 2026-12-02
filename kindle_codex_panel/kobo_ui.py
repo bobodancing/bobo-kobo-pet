@@ -32,6 +32,11 @@ HOOK_TITLES = {
     "Turn complete": "{name} 已結束這輪任務",
     "Turn failed": "{name} 執行遇到問題",
 }
+WAIT_REASONS = {
+    "choices": "等你從選項中做選擇。",
+    "command": "等你核准執行指令。",
+    "edit": "等你核准變更檔案。",
+}
 
 
 def _json(value: Any) -> bytes:
@@ -123,6 +128,10 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
     if question and (hook_wait is None or hook_wait.agent_source == question.agent_source or
                      question.asked_at >= hook_wait.updated_at.timestamp()):
         name = AGENT_NAMES[question.agent_source]
+        message = tr(language, "請回到電腦上的 {name} 回覆。", name=name)
+        reason = WAIT_REASONS.get(question.reason)
+        if reason:
+            message = tr(language, reason) + "\n" + message
         return _json({
             "language": language,
             "status": "waiting_approval",
@@ -130,7 +139,7 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
             "project": question.project,
             "agent_source": question.agent_source,
             "title": tr(language, "{name} 有問題等你回答", name=name),
-            "message": tr(language, "請回到電腦上的 {name} 回覆。", name=name),
+            "message": message,
             "reply_preview": "",
             "steps": [],
             "updated": "",
@@ -178,6 +187,7 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
         completion = "%s-%s" % (task.task, closed.isoformat())
     title = detail.title if task and status != "idle" else ""
     agent = task.agent_source if task and status != "idle" else ""
+    message = detail.tests if task and detail.tests != "not_run" else ""
     if task and task.task != REPORT_TASK:
         name = AGENT_NAMES.get(agent, "Codex")
         if title == "Approval required" and (agent, task.tool_name) in {
@@ -186,6 +196,10 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
             title = tr(language, "{name} 有問題等你回答", name=name)
         elif title in HOOK_TITLES:
             title = tr(language, HOOK_TITLES[title], name=name)
+        if status == task.status == "waiting_approval" and task.freshness == "fresh":
+            reason = WAIT_REASONS.get(task.wait_reason)
+            if reason:
+                message = tr(language, reason)
     result = {
         "language": language,
         "status": status,
@@ -193,7 +207,7 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
         "project": detail.project if task and status != "idle" else "",
         "agent_source": agent,
         "title": title,
-        "message": detail.tests if task and detail.tests != "not_run" else "",
+        "message": message,
         "reply_preview": task.completion_message if task and status == "done" else "",
         "steps": [{"label": step.label, "state": step.state} for step in detail.steps],
         "updated": task.updated_at.astimezone(TAIPEI).strftime("%m/%d %H:%M")

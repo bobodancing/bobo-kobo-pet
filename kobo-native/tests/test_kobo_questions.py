@@ -11,6 +11,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from kindle_codex_panel.kobo_questions import KoboQuestions
+from kindle_codex_panel.kobo_ui import kobo_status
+from kindle_codex_panel.model import StateStore
 
 
 class KoboQuestionTests(unittest.TestCase):
@@ -63,6 +65,24 @@ class KoboQuestionTests(unittest.TestCase):
         self.assertEqual(self.waiting(), "example-project")
         self.write("event_msg", "task_complete")
         self.assertIsNone(self.waiting())
+
+    def test_choice_reason_is_localized_without_publishing_question_text(self):
+        self.write("event_msg", "task_started")
+        self.write("response_item", "function_call", call_id="choice", name="request_user_input",
+                   arguments=json.dumps({"questions": [{"question": "Private question", "options": [
+                       {"label": "Private answer one"}, {"label": "Private answer two"},
+                   ]}]}))
+        self.assertEqual(self.waiting(), "example-project")
+        question = self.watcher.pending_question()
+        self.assertEqual(question.reason, "choices")
+        store = StateStore()
+        for language, expected in (("zh-TW", "等你從選項中做選擇。"),
+                                   ("en", "Choose from the available options.")):
+            with self.subTest(language=language):
+                body = json.loads(kobo_status(store.snapshot(), lambda task: store.snapshot(focus_task=task),
+                                              question, language=language))
+                self.assertEqual(body["message"].splitlines()[0], expected)
+                self.assertNotIn("Private", str(body))
 
 
 if __name__ == "__main__":

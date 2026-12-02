@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 int open_boboview_frame(const char *etag, char *request, size_t capacity);
+int open_boboview_detail(int slot, const char *revision, const char *etag, char *request, size_t capacity);
 int kobo_english(void);
 int open_desk_frame(int pet, const char *id, int page, int show_note,
                     const char *etag, char *request, size_t capacity);
@@ -47,7 +48,8 @@ enum { ROOM_MOTION_X = 88, ROOM_MOTION_Y = 400, ROOM_MOTION_WIDTH = 536,
        ROOM_MOTION_ROW = ROOM_MOTION_WIDTH / 8,
        ROOM_MOTION_FRAME_BYTES = ROOM_MOTION_ROW * ROOM_MOTION_HEIGHT,
        ROOM_MOTION_BYTES = ROOM_MOTION_FRAME_BYTES * ROOM_ATLAS_MAX_FRAMES };
-enum { MARKET_FOOTER_Y = 800, MARKET_OFFLINE_X = 320, MARKET_INTERVAL = 60000 };
+enum { MARKET_FOOTER_Y = 800, MARKET_OFFLINE_X = 320, MARKET_INTERVAL = 60000,
+       MARKET_DETAIL_WAIT = 1800, MARKET_DETAIL_RETRY = 8000 };
 /* Match the small atlas generated in boboview.py. The status text starts to its right. */
 enum { MARKET_WALK_LEFT = 24, MARKET_WALK_WIDTH = 48, MARKET_WALK_HEIGHT = 36,
        MARKET_WALK_FRAMES = 6, MARKET_WALK_STRIDE = 8, MARKET_WALK_STEPS = 6,
@@ -87,13 +89,14 @@ static const char pbm_header[] = "P4\n632 840\n";
 static const char *const sample[] = {"idle", "working", "waiting_approval", "done"};
 static volatile sig_atomic_t stopping;
 
-enum panel { CLOSED, ROOM, MARKET };
+enum panel { CLOSED, ROOM, MARKET, MARKET_DETAIL };
 enum timer_stage { TIMER_OFF, FOCUS, BREAK, FOCUS_DONE, BREAK_DONE };
 enum preset { CLASSIC, SHORT, LONG, PRESET_COUNT };
 enum control { NONE, EXIT, SHOW_TIMER, SHOW_MARKET, CLOSE_PANEL,
                START_FOCUS, START_BREAK, PAUSE_TIMER, RESUME_TIMER, END_TIMER,
                TOGGLE_PRESETS, CHOOSE_SHORT, CHOOSE_CLASSIC, CHOOSE_LONG, DISMISS_PRESETS,
-               PET_TAP, REPLY_PREVIOUS, REPLY_NEXT, TOGGLE_NOTE, FIRST_DEMO };
+               PET_TAP, REPLY_PREVIOUS, REPLY_NEXT, TOGGLE_NOTE,
+               MARKET_CARD_FIRST, MARKET_CARD_LAST=MARKET_CARD_FIRST+5, FIRST_DEMO };
 enum { MINUTE = 60000, FOCUS_MINUTES = 25, BREAK_MINUTES = 5,
        CYCLE_ROUNDS = 4, LONG_BREAK_MINUTES = 15 };
 static const struct { int focus, rest; } presets[PRESET_COUNT] = {
@@ -114,6 +117,7 @@ struct toolbar_view {
     int minutes;
     enum preset preset;
     int round, choosing;
+    int market_count;
 };
 
 enum room_scene { ROOM_READY, ROOM_APPROACH, ROOM_OPENING, ROOM_STUDY,
@@ -136,6 +140,8 @@ struct market {
     int64_t next, due;
     size_t sent, used;
     char etag[ETAG_BYTES], request[320];
+    int count, pending;
+    char revision[65];
     char reply[FRAME_BYTES + 2048];
     uint8_t bits[FRAME_BYTES];
 };
@@ -259,10 +265,12 @@ static enum panel toolbar_control(enum panel panel, struct pomodoro *timer, enum
                                   int64_t now)
 {
     timer_tick(timer, now);
+    if (panel == MARKET && control >= MARKET_CARD_FIRST && control <= MARKET_CARD_LAST)
+        return MARKET_DETAIL;
     switch (control) {
     case SHOW_TIMER: return ROOM;
     case SHOW_MARKET: return MARKET;
-    case CLOSE_PANEL: timer->choosing = 0; return CLOSED;
+    case CLOSE_PANEL: timer->choosing = 0; return panel == MARKET_DETAIL ? MARKET : CLOSED;
     case START_FOCUS:
     case START_BREAK:
     case PAUSE_TIMER:
@@ -632,6 +640,32 @@ static int paint_market(const struct screen *screen, struct market *market,
             return -1;
     }
     market->offline = disconnected;
+    return 0;
+}
+
+static int paint_detail(const struct screen *screen, struct market *detail, const uint8_t *frame,
+                        const uint8_t *offline, int disconnected)
+{
+    if (frame) {
+        if (market_region(screen, detail->bits, frame, 0, 112, WIDTH, 320) < 0 ||
+            market_region(screen, detail->bits, frame, 0, 320, WIDTH, 712) < 0 ||
+            market_region(screen, detail->bits, frame, 0, 712, WIDTH, MARKET_FOOTER_Y) < 0 ||
+            (!detail->offline && market_region(screen, detail->bits, frame, 0, MARKET_FOOTER_Y, WIDTH, HEIGHT) < 0))
+            return -1;
+        memcpy(detail->bits, frame, FRAME_BYTES);
+        detail->loaded = 1;
+    }
+    if (detail->offline != disconnected) {
+        if (disconnected && !detail->loaded &&
+            market_region(screen, detail->bits, offline, 0, 112, WIDTH, MARKET_FOOTER_Y) < 0)
+            return -1;
+        paint_region(screen, disconnected ? offline : detail->bits, MARKET_OFFLINE_X, MARKET_FOOTER_Y, WIDTH, HEIGHT);
+        if (refresh_region(screen, 0, MARKET_OFFLINE_X, MARKET_FOOTER_Y, WIDTH, HEIGHT) < 0)
+            return -1;
+        if (disconnected && !detail->loaded)
+            memcpy(detail->bits, offline, FRAME_BYTES);
+    }
+    detail->offline = disconnected;
     return 0;
 }
 
@@ -1006,6 +1040,37 @@ static int market_connect(struct market *market, int64_t now)
     return market->fd;
 }
 
+static int detail_connect(struct market *detail, int slot, int64_t now)
+{
+    detail->next = now + MARKET_INTERVAL;
+    detail->due = now + 3500;
+    detail->sent = detail->used = 0;
+    detail->fd = open_boboview_detail(slot, detail->revision, detail->etag, detail->request, sizeof detail->request);
+    return detail->fd;
+}
+
+static void read_market_headers(struct market *market, const char *headers, const char *end)
+{
+    static const char prefix[] = "\r\nX-BoboView-Revision: ";
+    static const char count[] = "\r\nX-BoboView-Count: ";
+    static const char pending[] = "\r\nX-BoboView-Pending: ";
+    const char *marker = strstr(headers, pending);
+    market->pending = marker && marker < end && (size_t)(end - marker) >= sizeof pending + 2 &&
+                      !strncmp(marker + sizeof pending - 1, "1\r\n", 3);
+    const char *digest = strstr(headers, prefix), *size = strstr(headers, count);
+    if (digest && size && digest < end && size < end &&
+        (size_t)(end - digest) >= sizeof prefix + 65 && (size_t)(end - size) >= sizeof count + 2) {
+        digest += sizeof prefix - 1;
+        size += sizeof count - 1;
+        if (strspn(digest, "0123456789abcdef") == 64 && digest[64] == '\r' &&
+            *size >= '0' && *size <= '6' && size[1] == '\r') {
+            memcpy(market->revision, digest, 64);
+            market->revision[64] = '\0';
+            market->count = *size - '0';
+        }
+    }
+}
+
 /* Returns 0 while reading, 1 for a conditional hit, and 2 for a new bitmap. */
 static int market_exchange(struct market *market, int64_t now, const uint8_t **frame)
 {
@@ -1042,8 +1107,10 @@ static int market_exchange(struct market *market, int64_t now, const uint8_t **f
         int status;
         if (!body || sscanf(reply, "HTTP/%*s %d", &status) != 1)
             return -1;
-        if (status == 304 && *market->etag)
+        if (status == 304 && *market->etag) {
+            read_market_headers(market, reply, body + 4);
             return 1;
+        }
         const char *tag = strstr(reply, "\r\nETag: \"");
         body += 4;
         size_t header = sizeof pbm_header - 1;
@@ -1057,6 +1124,7 @@ static int market_exchange(struct market *market, int64_t now, const uint8_t **f
             return -1;
         memcpy(market->etag, tag, ETAG_BYTES - 1);
         market->etag[ETAG_BYTES - 1] = '\0';
+        read_market_headers(market, reply, body);
         *frame = (const uint8_t *)body + header;
         return 2;
     }
@@ -1133,8 +1201,16 @@ struct touch_state {
 
 static enum control hit_control(int x, int y, int demo, int pet_offset, struct toolbar_view view)
 {
-    if (view.panel == MARKET)
-        return x >= 464 && x <= 608 && y >= 34 && y <= 80 ? CLOSE_PANEL : NONE;
+    if (view.panel == MARKET || view.panel == MARKET_DETAIL) {
+        if (x >= 464 && x <= 608 && y >= 34 && y <= 80)
+            return CLOSE_PANEL;
+        if (view.panel == MARKET && x >= 24 && x < 608 && y >= 120 && y < 786) {
+            int column = (x - 24) / 304, row = (y - 120) / 228, slot = row * 2 + column;
+            if ((x - 24) % 304 < 280 && (y - 120) % 228 < 210 && slot < view.market_count)
+                return MARKET_CARD_FIRST + slot;
+        }
+        return NONE;
+    }
     if (view.panel == ROOM) {
         if (y >= NAV_Y && y < NAV_Y + NAV_HEIGHT && x >= 32 && x <= 208)
             return CLOSE_PANEL;
@@ -1525,6 +1601,10 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
     room_motion_atlas.scene = ROOM_READY;
     int room_waiting = 0;
     struct market market = {.fd = -1};
+    static struct market detail;
+    static uint8_t detail_offline[FRAME_BYTES];
+    detail.fd = -1;
+    int detail_slot = 0;
     struct market_walk market_walk = {0};
     struct market pet_fetch = {.fd = -1};
     uint8_t market_offline[FRAME_BYTES];
@@ -1545,13 +1625,15 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
         return -1;
 
     while (!stopping) {
-        struct market *transfer = view.panel == MARKET ? &market : &pet_fetch;
+        struct market *transfer = view.panel == MARKET_DETAIL ? &detail : view.panel == MARKET ? &market : &pet_fetch;
         struct pollfd readers[] = {{.fd = touch_fd, .events = POLLIN},
                                    {.fd = keys_fd, .events = POLLIN},
                                    {.fd = transfer->fd,
                                     .events = transfer->sent < strlen(transfer->request) ? POLLOUT : POLLIN}};
         int64_t deadline = demo ? -1 : pet_fetch.fd >= 0 ? pet_fetch.due : next_fetch;
-        if (view.panel == MARKET) {
+        if (view.panel == MARKET_DETAIL) {
+            deadline = detail.fd >= 0 ? detail.due : detail.next;
+        } else if (view.panel == MARKET) {
             deadline = demo ? -1 : market.fd >= 0 ? market.due : market.next;
             if (market_walk.next && (deadline < 0 || market_walk.next < deadline))
                 deadline = market_walk.next;
@@ -1561,7 +1643,7 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
             if (motion_deadline && (deferred || deadline < 0 || motion_deadline < deadline))
                 deadline = motion_deadline;
         }
-        if (view.panel != MARKET && view.panel != ROOM && !move.deadline && !bobo.deadline && !showing_work &&
+        if (view.panel == CLOSED && !move.deadline && !bobo.deadline && !showing_work &&
             (pose == IDLE_POSE || pose == DONE_POSE || (pet && (pose == WORK_POSE || pose == ATTENTION_POSE))) &&
             (deadline < 0 || next_idle < deadline))
             deadline = next_idle;
@@ -1604,8 +1686,43 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
         }
         enum panel panel = toolbar_control(view.panel, &timer, control, now);
         struct toolbar_view updated = toolbar_view(panel, &timer, now);
+        if (panel == MARKET_DETAIL) {
+            if (view.panel != MARKET_DETAIL) {
+                market_disconnect(&market);
+                detail_slot = control - MARKET_CARD_FIRST;
+                memcpy(detail.revision, market.revision, sizeof detail.revision);
+                detail.next = now;
+                detail.loaded = detail.offline = detail.pending = 0;
+                *detail.etag = '\0';
+                if (read_pbm(directory, "boboview-detail-loading", detail.bits) < 0 ||
+                    read_pbm(directory, "boboview-detail-offline", detail_offline) < 0)
+                    return -1;
+                paint_region(screen, detail.bits, 0, 0, WIDTH, HEIGHT);
+                if (refresh(screen, 0) < 0)
+                    return -1;
+            }
+            const uint8_t *frame = NULL;
+            int result = 0;
+            if (detail.fd < 0 && now >= detail.next && detail_connect(&detail, detail_slot, now) < 0)
+                result = -1;
+            else if (detail.fd >= 0 && (readers[2].revents || now >= detail.due))
+                result = market_exchange(&detail, now, &frame);
+            if (result) {
+                market_disconnect(&detail);
+                if (result < 0)
+                    detail.next = now + MARKET_DETAIL_RETRY;
+                else if (detail.pending)
+                    detail.next = now + MARKET_DETAIL_WAIT;
+                if (paint_detail(screen, &detail, frame, detail_offline, result < 0) < 0)
+                    return -1;
+            }
+            view = updated;
+            continue;
+        }
         if (panel == MARKET) {
             if (view.panel != MARKET) {
+                if (view.panel == MARKET_DETAIL)
+                    market_disconnect(&detail);
                 if (!market.loaded) {
                     if (read_pbm(directory, demo ? "boboview-demo" : "boboview-empty", market.bits) < 0 ||
                         read_pbm(directory, "boboview-offline", market_offline) < 0)
@@ -1648,6 +1765,7 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
             }
             if (advance_market_walk(screen, &market_walk, now) < 0)
                 return -1;
+            updated.market_count = market.count;
             view = updated;
             continue;
         }

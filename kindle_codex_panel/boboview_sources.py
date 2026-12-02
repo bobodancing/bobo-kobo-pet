@@ -46,11 +46,18 @@ class QuoteError(ValueError):
 
 
 @dataclass(frozen=True)
+class PriceRule:
+    operator: str
+    price: str
+
+
+@dataclass(frozen=True)
 class Item:
     market: str
     symbol: str
     name: str
     currency: str
+    alert: Optional[PriceRule] = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,12 @@ class Card:
     delayed: bool = False
     day: Optional[date] = None
     source: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Intraday:
+    day: date
+    points: tuple
 
 
 def text_field(value, limit):
@@ -508,13 +521,31 @@ class Providers:
         finally:
             self.stop()
 
-    def _tw(self, route, symbol):
+    def _tw(self, route, symbol, query=""):
         if not self.key:
             raise QuoteError("缺少富果金鑰")
-        data = self.get(FUGLE + route + "/" + symbol, {"X-API-KEY": self.key})
+        data = self.get(FUGLE + route + "/" + symbol + query, {"X-API-KEY": self.key})
         if not isinstance(data, dict) or data.get("symbol") != symbol:
             raise QuoteError("富果查無此代號")
         return data
+
+    def intraday(self, item):
+        if item.market != "TW" or not MARKETS["TW"].fullmatch(item.symbol):
+            raise QuoteError("目前只提供台股分時")
+        data = self._tw("candles", item.symbol, "?timeframe=1")
+        day, rows = _table_day(data.get("date")), data.get("data")
+        if day is None or not isinstance(rows, list):
+            raise QuoteError("供應商回應格式錯誤")
+        points = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            stamp, price = _stamp(row.get("date")), _positive(row.get("close"))
+            if stamp is not None and price is not None and stamp.astimezone(TAIPEI).date() == day:
+                points[stamp.astimezone(TAIPEI)] = price
+        if len(points) < 2:
+            raise QuoteError("分時資料不足")
+        return Intraday(day, tuple(sorted(points.items())))
 
     def _official_symbol(self, symbol, reason):
         tables, errors = self.official.read()

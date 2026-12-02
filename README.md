@@ -36,6 +36,8 @@ Open the **boboView** tab in the Windows console to edit the six-symbol watchlis
 
 In **Kobo & Agents**, find your tool and click **Install / repair hooks**. Follow the tool's prompts to reload or approve its hooks. For Codex, review and trust the hooks in its Hooks settings. Click **Send test event** to check the connection, then run a short task from the agent itself. If an agent is waiting for a response, answer on your PC.
 
+When the event identifies what the agent needs, the pet displays a short hint about choosing an option, approving a command, or approving file changes.
+
 The Windows service receives hook events locally and serves the Kobo over your private network. Market data keys are optional for the desk pet and timer. [Hook and market data setup](docs/installation.md)
 
 ### Quota bars on the native desk pet
@@ -54,6 +56,8 @@ If the Kobo shows Antigravity as **Working** and the quota bars are missing, che
 Starting a focus session plays a 12-frame opening as the timer starts. Bobo taps the calculator during focus and breathes gently during breaks. The desk pet and boboView also move more often.
 
 Open **Rhythm** before starting a focus session to choose 15/3, 25/5, or 50/10 minutes. A set has four focus rounds, with a 15-minute long break after the fourth. Start each break and focus round when you're ready. [Pomodoro controls](docs/installation.md#番茄鐘)
+
+In **boboView**, each quote shows its status and time. Set a price threshold for a symbol in the Windows console to mark its card when a new quote crosses the threshold. Tap a card for details. Taiwan stocks can show an intraday chart through Fugle when a key is configured. [Watchlist and alerts](docs/installation.md#行情與金鑰)
 
 For the bilingual update, install the new native package over USB once. Afterward, save **繁體中文** or **English** in the Windows console. The console switches immediately and the web page switches on refresh. The native app switches the next time it opens while connected to Windows. Offline launches use the last applied language. A running Pomodoro keeps counting in its current language.
 

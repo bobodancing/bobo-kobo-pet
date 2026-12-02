@@ -543,15 +543,33 @@ def make_handler(
                     return
                 # Legacy native clients only carry the Chinese offline artwork.
                 locale = ZH
-                if asset_name in {"status.json", "frame.pbm", "boboview.pbm"} and requested in LANGUAGES:
+                if asset_name in {"status.json", "frame.pbm", "boboview.pbm", "boboview-detail.pbm"} and requested in LANGUAGES:
                     locale = requested
                 elif asset_name in {"", "status.json"}:
                     locale = language()
                 if asset_name == "boboview.pbm" and watchlist is not None:
-                    tag, body = watchlist.snapshot(locale)
+                    tag, body, count, revision = watchlist.overview(locale)
                     current = self.headers.get("If-None-Match") == tag
                     self._send(HTTPStatus.NOT_MODIFIED if current else HTTPStatus.OK,
-                               b"" if current else body, "image/x-portable-bitmap", {"ETag": tag})
+                               b"" if current else body, "image/x-portable-bitmap",
+                               {"ETag": tag, "X-BoboView-Count": str(count), "X-BoboView-Revision": revision})
+                    self._observe_kobo_image()
+                    return
+                if asset_name == "boboview-detail.pbm" and watchlist is not None:
+                    slots, revisions = query.get("slot", []), query.get("revision", [])
+                    if (len(slots) != 1 or not re.fullmatch(r"[0-5]", slots[0]) or len(revisions) != 1 or
+                            not re.fullmatch(r"[0-9a-f]{64}", revisions[0])):
+                        self._not_found()
+                        return
+                    detail = watchlist.detail(int(slots[0]), revisions[0], locale)
+                    if detail is None:
+                        self._not_found()
+                        return
+                    tag, body, pending = detail
+                    current = self.headers.get("If-None-Match") == tag
+                    self._send(HTTPStatus.NOT_MODIFIED if current else HTTPStatus.OK,
+                               b"" if current else body, "image/x-portable-bitmap",
+                               {"ETag": tag, "X-BoboView-Pending": "1" if pending else "0"})
                     self._observe_kobo_image()
                     return
                 if asset_name in {"status.json", "frame.pbm"}:

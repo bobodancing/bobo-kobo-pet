@@ -1,4 +1,4 @@
-"""Observe local Codex questions without forwarding their contents."""
+"""Observe local Codex questions and classify their form without forwarding the text."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -9,7 +9,7 @@ from threading import Lock
 from time import monotonic, time
 from typing import Optional
 
-from .agents import PendingQuestion
+from .agents import PendingQuestion, question_has_choices
 from .model import project_from_cwd
 
 
@@ -52,7 +52,7 @@ class _Rollout:
     project: str = "codex"
     offset: int = 0
     inode: int = 0
-    # call_id -> (asked_at, project, is_async)
+    # call_id -> (asked_at, project, is_async, reason)
     pending: dict = field(default_factory=dict)
 
     def accept(self, record):
@@ -83,8 +83,12 @@ class _Rollout:
                     asked_at = datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00")).timestamp()
                 except (KeyError, AttributeError, ValueError, OverflowError, OSError):
                     return
+                arguments = payload.get("arguments")
+                if isinstance(arguments, str) and len(arguments) <= 16384:
+                    arguments = _object(arguments)
+                reason = "choices" if question_has_choices(arguments) else ""
                 self.pending[call_id] = (asked_at, self.project,
-                                         payload["name"] == "request_user_input_async")
+                                         payload["name"] == "request_user_input_async", reason)
             elif call_id in self.pending and event in ("function_call_output", "verified_answer"):
                 if event == "function_call_output" and self.pending[call_id][2]:
                     ack = _object(payload.get("output"))
@@ -163,5 +167,5 @@ class KoboQuestions:
             latest = max((question for rollout in recent.values()
                           for question in rollout.pending.values() if question[0] >= cutoff),
                          default=None)
-            self._latest = PendingQuestion(latest[0], "codex", latest[1]) if latest else None
+            self._latest = PendingQuestion(latest[0], "codex", latest[1], latest[3]) if latest else None
             return self._latest

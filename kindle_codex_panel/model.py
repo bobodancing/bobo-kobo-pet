@@ -9,7 +9,7 @@ import socket
 import threading
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
-from .agents import AGENT_NAMES
+from .agents import AGENT_NAMES, approval_reason
 
 
 DISPLAY_STATUSES = frozenset(
@@ -213,6 +213,7 @@ class SessionSnapshot:
     completion_message: str = ""
     completion_reply: str = ""
     agent_source: str = "codex"
+    wait_reason: str = ""
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -380,6 +381,7 @@ class _SessionState:
     completion_message: str = ""
     completion_reply: str = ""
     agent_source: str = "codex"
+    wait_reason: str = ""
 
 
 class InvalidEvent(ValueError):
@@ -646,7 +648,9 @@ class StateStore:
             subagent_types = ()
         if event_name in {"SessionStart", "UserPromptSubmit"}:
             pass
-        elif event_name in {"PreToolUse", "PermissionRequest", "PostToolUse"}:
+        elif event_name == "PermissionRequest":
+            tool_name = self._metadata_value(event, "tool_name", 48, "")
+        elif event_name in {"PreToolUse", "PostToolUse"}:
             tool_name = self._metadata_value(event, "tool_name", 48, tool_name)
         elif event_name == "SubagentStart":
             active_subagents, added, agent_type = self._start_subagent(
@@ -694,6 +698,8 @@ class StateStore:
             "TurnFailed": ("failed", "Turn failed"),
         }
         status, title = status_title[event_name]
+        wait_reason = (approval_reason(tool_name, event.get("question_has_choices") is True)
+                       if event_name == "PermissionRequest" else "")
         retention = self._retention if status in {"done", "failed"} else self._ttl
         steps = self._sanitize_steps(event["steps"]) if "steps" in event else (
             existing.steps if existing and not (agent == "antigravity" and new_turn) else ()
@@ -721,6 +727,7 @@ class StateStore:
             existing.model,
             existing.permission_mode,
             existing.tool_name,
+            existing.wait_reason,
             existing.active_subagents,
             existing.subagent_started,
             existing.subagent_stopped,
@@ -734,6 +741,7 @@ class StateStore:
             model,
             permission_mode,
             tool_name,
+            wait_reason,
             active_subagents,
             subagent_started,
             subagent_stopped,
@@ -765,6 +773,7 @@ class StateStore:
             completion_message=completion_message,
             completion_reply=full_reply,
             agent_source=agent,
+            wait_reason=wait_reason,
         )
 
     @staticmethod
@@ -879,6 +888,7 @@ class StateStore:
             subagent_stopped=subagent_stopped,
             subagent_types=subagent_types,
             agent_source=agent,
+            wait_reason=existing.wait_reason if existing and status == "waiting_approval" else "",
         )
 
     def _reduce_panel_update(
@@ -1045,6 +1055,7 @@ class StateStore:
                 completion_message=item.completion_message,
                 completion_reply=item.completion_reply,
                 agent_source=item.agent_source,
+                wait_reason=item.wait_reason,
             )
             for item in visible
         )

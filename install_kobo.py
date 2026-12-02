@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 from kindle_codex_panel.server import RFC1918_NETWORKS
-from kindle_codex_panel.boboview import MARKET_ASSETS, MARKET_FRAME_ASSETS
+from kindle_codex_panel.boboview import DETAIL_ASSETS, MARKET_ASSETS, MARKET_FRAME_ASSETS
 from kindle_codex_panel.i18n import localized_asset, web_translations
 from kindle_codex_panel.kobo_bobo_motion import BOBO_MOTION_ASSETS
 from kindle_codex_panel.kobo_room_motion import ROOM_MOTION_ASSETS
@@ -145,7 +145,7 @@ def install(drive, url):
     for state in (*DEMO, "offline", *IDLE_VARIANTS):
         filename = f"{BUILTIN}-{state}.pbm"
         copyfile(SOURCE / "fullscreen" / filename, frames / (filename + ".kdp"))
-    for default in (ROOM_UI_ASSET, *BOBO_ROOM_ASSETS, *DESK_TEXT_ASSETS, *MARKET_FRAME_ASSETS):
+    for default in (ROOM_UI_ASSET, *BOBO_ROOM_ASSETS, *DESK_TEXT_ASSETS, *MARKET_FRAME_ASSETS, *DETAIL_ASSETS):
         asset = localized_asset(default)
         copyfile(SOURCE / "fullscreen" / asset, frames / (asset + ".kdp"))
     web = app / "web"

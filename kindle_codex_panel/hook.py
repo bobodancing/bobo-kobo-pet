@@ -7,7 +7,7 @@ from typing import Any, Dict, Mapping
 from urllib import error, request
 
 from . import antigravity
-from .agents import AGENT_NAMES
+from .agents import AGENT_NAMES, QUESTION_TOOL_NAMES, question_has_choices
 from .model import HOOK_EVENTS, completion_excerpt, completion_reply, sanitize_text
 
 
@@ -79,6 +79,8 @@ def _antigravity_event(payload):
                        ("model", payload.get("modelName")), ("tool_name", tool_name)):
         if isinstance(value, str) and value:
             event[key] = value
+    if event_name == "PermissionRequest" and question_has_choices(tool.get("args")):
+        event["question_has_choices"] = True
     if event_name == "Stop":
         message = payload.get("lastAssistantMessage") or payload.get("last_assistant_message")
         turn = ""
@@ -127,6 +129,9 @@ def filter_hook_payload(payload: Mapping[str, Any], *, agent=None) -> Dict[str, 
         name = "PermissionRequest"
     event["hook_event_name"] = name
     event["agent_source"] = agent
+    if (name == "PermissionRequest" and event.get("tool_name") in QUESTION_TOOL_NAMES
+            and question_has_choices(payload.get("tool_input"))):
+        event["question_has_choices"] = True
     if name == "Stop":
         field = "prompt_response" if agent == "gemini-cli" else "last_assistant_message"
         _completion(event, payload.get(field))

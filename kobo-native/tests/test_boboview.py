@@ -21,9 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from PIL import Image, ImageChops
 from kindle_codex_panel.boboview import (
-    TAIPEI, Card, Item, Providers, QuoteError, Watchlist, selections, snapshot_pbm,
+    TAIPEI, Card, Item, Providers, QuoteError, Watchlist, WatchlistConflict, detail_pbm,
+    observe_price, price_rule, selections, snapshot_pbm,
 )
-from kindle_codex_panel.boboview_sources import ALPACA, ALPACA_ASSETS, EXCHANGES, FUGLE, KrakenFeed, _json_get
+from kindle_codex_panel.boboview_sources import ALPACA, ALPACA_ASSETS, EXCHANGES, FUGLE, Intraday, KrakenFeed, _json_get
 from kindle_codex_panel.server import build_server
 
 
@@ -32,6 +33,64 @@ MICROS = int(NOW.timestamp() * 1_000_000)
 
 
 class Quotes(unittest.TestCase):
+    def test_intraday_validates_session_and_uses_real_candles(self):
+        day = NOW.date() - timedelta(days=1)
+        first = NOW.replace(hour=9, minute=0) - timedelta(days=1)
+        early, late = first + timedelta(minutes=1), first + timedelta(minutes=5)
+        payload = {"symbol": "2330", "date": str(day), "data": [
+            {"date": late.isoformat(), "close": "1123"},
+            {"date": early.isoformat(), "close": "1110"},
+            {"date": early.isoformat(), "close": "1111"},
+            {"date": first.isoformat(), "close": "0"},
+            {"date": NOW.isoformat(), "close": "1300"},
+            {"date": "bad", "close": "1100"},
+        ]}
+
+        def get(url, headers):
+            self.assertEqual(url, FUGLE + "candles/2330?timeframe=1")
+            self.assertEqual(headers, {"X-API-KEY": "fixture"})
+            return payload
+
+        item = Item("TW", "2330", "台積電", "TWD", price_rule({"operator": "gte", "price": "1120"}))
+        provider = Providers("fixture", get=get)
+        chart = provider.intraday(item)
+        self.assertEqual(chart, Intraday(day, ((early, Decimal("1111")), (late, Decimal("1123")))))
+        card = Card(item, "盤中", Decimal("1123"), time=late)
+        self.assertEqual(len(detail_pbm(card, chart, "", early + timedelta(minutes=1), today=NOW.date())), 66371)
+        self.assertNotEqual(detail_pbm(card, chart, today=NOW.date()), detail_pbm(card, chart, today=day))
+        with self.assertRaisesRegex(QuoteError, "缺少富果金鑰"):
+            Providers().intraday(item)
+        payload["data"] = [{"date": early.isoformat(), "close": "1111"}]
+        with self.assertRaisesRegex(QuoteError, "分時資料不足"):
+            provider.intraday(item)
+
+    def test_price_crossing_requires_new_fresh_observations(self):
+        threshold = Decimal("1120")
+        for operator in ("gte", "lte"):
+            item = Item("TW", "2330", "台積電", "TWD", price_rule({"operator": operator, "price": "1120"}))
+            opposite = threshold + (-1 if operator == "gte" else 1)
+
+            def update(state, price, seconds, status="盤中", *, day=None, delayed=False):
+                stamp = NOW + timedelta(seconds=seconds)
+                return observe_price(state, Card(item, status, price, time=stamp, delayed=delayed, day=day), NOW)
+
+            baseline = update(None, threshold, -300)
+            self.assertIsNone(baseline.triggered)
+            self.assertIs(update(baseline, opposite, -300), baseline)
+            self.assertIs(update(baseline, opposite, -1200), baseline)
+            self.assertIs(update(baseline, opposite, -250, "更新中斷"), baseline)
+            self.assertIs(update(baseline, opposite, -220, "收盤價", day=NOW.date()), baseline)
+            state = update(baseline, opposite, -170)
+            self.assertFalse(state.met)
+            state = update(state, threshold, -120, "延遲", delayed=True)
+            trigger = NOW - timedelta(seconds=120)
+            self.assertEqual(state.triggered, trigger)
+            self.assertEqual(update(state, threshold, -100).triggered, trigger)
+            self.assertIsNone(update(state, opposite, -80).triggered)
+        for price in ("", "-1", "0", "NaN", "Infinity", "1e25"):
+            with self.subTest(price=price), self.assertRaises(QuoteError):
+                price_rule({"operator": "gte", "price": price})
+
     def test_fugle(self):
         quote = {"symbol": "2330", "lastTrade": {"price": 1010, "time": MICROS},
                  "lastTrial": {"price": 1099, "time": MICROS}, "previousClose": 1000, "isOpen": True}
@@ -284,6 +343,59 @@ class WatchlistTests(unittest.TestCase):
             self.assertEqual(self.watchlist.snapshot()[0], tag)
         self.assertEqual(Watchlist(self.path, self.providers).entries(), reverse)
 
+    def test_alert_persists_by_identity_and_uses_file_revision(self):
+        # A legacy client omits alert. Omission preserves it, while null clears it.
+        alert = {"operator": "lte", "price": "12.50"}
+        self.watchlist.save([dict(self.rows[0], alert=alert), self.rows[1]])
+        revision = self.watchlist.settings()["revision"]
+        original_layout = self.watchlist.overview()[3]
+        other = Watchlist(self.path, self.providers)
+        result = other.save(self.rows[:2][::-1], revision)
+        self.assertNotIn("alert", result[0])
+        self.assertEqual(result[1]["alert"], alert)
+        self.assertNotEqual(other.overview()[3], original_layout)
+        self.assertIsNone(other.detail(0, original_layout))
+        with self.assertRaises(WatchlistConflict):
+            self.watchlist.save(self.rows[:2], revision)
+        layout = other.overview()[3]
+        result = other.save([self.rows[1], dict(self.rows[0], alert=None)], other.settings()["revision"])
+        self.assertNotIn("alert", result[1])
+        self.assertEqual(other.overview()[3], layout)
+
+    def test_intraday_requests_are_on_demand_and_shared_during_fetch(self):
+        self.watchlist.save(self.rows)
+        _, _, count, layout = self.watchlist.overview()
+        self.assertEqual(count, 6)
+        started, release = Event(), Event()
+        calls = []
+
+        def chart(item):
+            calls.append(item.symbol)
+            started.set()
+            release.wait(2)
+            return Intraday(NOW.date(), ((NOW, Decimal("1120")), (NOW + timedelta(minutes=1), Decimal("1123"))))
+
+        self.providers.intraday = chart
+        self.addCleanup(self.watchlist.chart_pool.shutdown)
+        try:
+            self.assertIsNone(self.watchlist.detail(6, layout))
+            self.assertFalse(self.watchlist.detail(1, layout)[2])
+            self.assertEqual(calls, [])
+            pending = self.watchlist.detail(0, layout)
+            self.assertTrue(pending[2] and started.wait(1))
+            self.assertTrue(self.watchlist.detail(0, layout, "en")[2])
+            self.assertEqual(calls, ["2330"])
+        finally:
+            release.set()
+        deadline = monotonic() + 2
+        result = self.watchlist.detail(0, layout)
+        while result[2] and monotonic() < deadline:
+            sleep(0.02)
+            result = self.watchlist.detail(0, layout)
+        self.assertFalse(result[2])
+        self.assertNotEqual(result[0], pending[0])
+        self.assertEqual(calls, ["2330"])
+
     def test_legacy_manifest_keeps_order_and_unsupported_pair(self):
         self.path.write_text(json.dumps([
             {"market": "COINBASE", "symbol": "BTC-USD", "name": "比特幣", "currency": "USD"},
@@ -366,6 +478,15 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(request("POST", endpoint, {"Origin": "http://" + local,
                                                     "Content-Type": "application/json"}, body)[0], 409)
         self.assertNotEqual(request("GET", frame)[1]["ETag"], headers["ETag"])
+        overview = request("GET", frame)[1]
+        self.assertEqual(overview["X-BoboView-Count"], "6")
+        detail = f"/panel/4321/kobo/boboview-detail.pbm?slot=1&revision={overview['X-BoboView-Revision']}"
+        code, detail_headers, bitmap = request("GET", detail)
+        self.assertEqual((code, len(bitmap), detail_headers["X-BoboView-Pending"]), (200, 66371, "0"))
+        self.assertEqual(request("GET", detail, {"If-None-Match": detail_headers["ETag"]})[0], 304)
+        self.assertEqual(request("GET", detail + "&slot=2")[0], 404)
+        self.assertEqual(request("GET", detail.replace("slot=1", "slot=6"))[0], 404)
+        self.assertEqual(request("GET", detail.replace("4321", "4322"))[0], 404)
         for address in set(socket.gethostbyname_ex(socket.gethostname())[2]):
             if address.startswith("127."):
                 continue

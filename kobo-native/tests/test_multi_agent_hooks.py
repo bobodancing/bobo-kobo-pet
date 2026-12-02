@@ -19,6 +19,7 @@ import hook_config
 from kindle_codex_panel.agents import AGENT_NAMES
 from kindle_codex_panel.antigravity import AntigravityQuestions
 from kindle_codex_panel.hook import filter_hook_payload, post_event
+from kindle_codex_panel.kobo_ui import kobo_status
 from kindle_codex_panel.model import StateStore
 from kindle_codex_panel.server import build_server
 
@@ -105,8 +106,12 @@ class MultiAgentTests(unittest.TestCase):
             {"title": "測試步驟", "status": "in_progress"},
         ]}})
         self.assertEqual(view("antigravity", "working")["steps"], [{"label": "測試步驟", "state": "active"}])
-        event("claude-code", "PreToolUse", tool_name="AskUserQuestion", tool_input={"private": True})
-        view("claude-code", "waiting_approval")
+        event("claude-code", "PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": [
+            {"question": "Private question", "options": [{"label": "Private A"}, {"label": "Private B"}]},
+        ]})
+        question_view = view("claude-code", "waiting_approval")
+        self.assertEqual(question_view["message"], "等你從選項中做選擇。")
+        self.assertNotIn("Private", str(question_view))
         event("antigravity", "Stop", fullyIdle=True, lastAssistantMessage="Antigravity 已完成測試。")
         view("claude-code", "waiting_approval")
         event("claude-code", "PostToolUse", tool_name="AskUserQuestion")
@@ -132,10 +137,14 @@ class MultiAgentTests(unittest.TestCase):
                     file.write(json.dumps(values) + "\n")
 
             append(type="PLANNER_RESPONSE", created_at=now, step_index=5, cwd="test-project",
-                   tool_calls=[{"name": "ask_question", "args": {"question": "private question"}}])
+                   tool_calls=[{"name": "ask_question", "args": {
+                       "question": "private question", "options": ["private one", "private two"],
+                   }}])
+            append(type="TOOL_CALL", status="WAITING_FOR_USER", created_at=now, step_index=6)
             watcher = AntigravityQuestions([root])
             question = watcher.pending_question()
             self.assertEqual((question.agent_source, question.project), ("antigravity", "test-project"))
+            self.assertEqual(question.reason, "choices")
             self.assertNotIn("private question", repr(question))
             append(type="USER_INPUT", source="USER_EXPLICIT", step_index=6)
             append(type="PLANNER_RESPONSE", source="MODEL", step_index=7, content="完成。")
@@ -150,6 +159,29 @@ class MultiAgentTests(unittest.TestCase):
                 self.assertNotIn("completion_reply", filter_hook_payload(stop))
             self.assertEqual(filter_hook_payload({**stop, "fullyIdle": False})["hook_event_name"], "PostToolUse")
             self.assertEqual(filter_hook_payload({**stop, "terminationReason": "ERROR"})["hook_event_name"], "TurnFailed")
+
+    def test_wait_reason_comes_from_the_current_request(self):
+        store = StateStore()
+
+        def view():
+            return json.loads(kobo_status(store.snapshot(), lambda task: store.snapshot(focus_task=task),
+                                          language="en"))
+
+        for tool, message in (("exec_command", "Waiting for approval to run a command."),
+                              ("apply_patch", "Waiting for approval to change files."),
+                              (None, "")):
+            event = {"hook_event_name": "PermissionRequest", "session_id": "current",
+                     "cwd": "work-project", "tool_input": {"command": "Private command"}}
+            if tool:
+                event["tool_name"] = tool
+            filtered = filter_hook_payload(event, agent="codex")
+            self.assertNotIn("tool_input", filtered)
+            store.apply_event(filtered)
+            data = view()
+            self.assertEqual(data["status"], "waiting_approval")
+            self.assertEqual(data["message"], message)
+        store.apply_event({"hook_event_name": "PostToolUse", "session_id": "current", "cwd": "work-project"})
+        self.assertEqual(view()["message"], "")
 
     def test_hook_stdout_does_not_inject_content_or_approve_permissions(self):
         fixtures = (
