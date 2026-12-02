@@ -5,6 +5,7 @@
 #define EXPORT(name) __attribute__((export_name(#name)))
 IMPORT(asset) int asset(int pet,const char *name,uint8_t *out);
 IMPORT(failure) void failure(int line);
+IMPORT(refresh_failure) void refresh_failure(int observed,int expected,int at);
 #define CHECK(test) do {if (!(test)) {failure(__LINE__); __builtin_trap();}} while(0)
 #define fprintf(...) ((void)0)
 typedef int sig_atomic_t;
@@ -64,7 +65,8 @@ static uint32_t pixels[SCREEN_H][SCREEN_W];
 static uint8_t atlas_copy[FRAME_BYTES], room_tiles[FRAME_BYTES], base_bits[FRAME_BYTES];
 static uint8_t expected[FRAME_BYTES];
 static int english_assets;
-enum { FULL=1, DIGITS=2, PROGRESS=4, SCENE=8, WAIT=16, STATUS=32, ACTIONS=64, DESK=128 };
+enum { FULL=1, DIGITS=2, PROGRESS=4, SCENE=8, WAIT=16, STATUS=32, ACTIONS=64, DESK=128,
+       ROOM_NAV=256, CONTEXT=512, MENU=1024 };
 static int regions, last_scene, last_pet, reaches, presses, motion_refreshes;
 static int market_headers, market_cards[6], market_footers, market_walk_refreshes, market_calls, market_test;
 static int64_t market_ready_at;
@@ -89,7 +91,7 @@ static int refresh_region(const struct screen *screen,int full,unsigned x,unsign
         ++note_refreshes;
     else if (y==0 && b==HEIGHT) regions|=FULL;
     else if (y==ROOM_DIGITS_Y) {
-        CHECK(x==256 && r==368 && b==ROOM_DIGITS_Y+80); regions|=DIGITS;
+        CHECK(x==224 && r==488 && b==ROOM_DIGITS_Y+80); regions|=DIGITS;
     } else if (y==ROOM_PROGRESS_Y) {
         CHECK(x==120 && r==512 && b==ROOM_PROGRESS_Y+32); regions|=PROGRESS;
     } else if (y==ROOM_SCENE_Y && b==ROOM_SCENE_BOTTOM) regions|=SCENE;
@@ -99,8 +101,11 @@ static int refresh_region(const struct screen *screen,int full,unsigned x,unsign
         regions|=SCENE;
         ++motion_refreshes;
     }
-    else if (y==ROOM_STATUS_Y && x==176 && r==456 && b==ROOM_STATUS_Y+48) regions|=STATUS;
-    else if (y==ROOM_ACTION_Y && x==40 && r==600 && b==ROOM_ACTION_Y+56) regions|=ACTIONS;
+    else if (y==ROOM_STATUS_Y && x==176 && r==456 && b==ROOM_STATUS_Y+40) regions|=STATUS;
+    else if (y==ROOM_ACTION_Y && x==144 && r==488 && b==ROOM_ACTION_Y+56) regions|=ACTIONS;
+    else if (y==24 && x==24 && r==608 && b==96) regions|=ROOM_NAV;
+    else if (y==244 && x==144 && r==488 && b==270) regions|=CONTEXT;
+    else if (y==318 && x==48 && r==584 && b==374) regions|=MENU;
     else if (y==ROOM_WAIT_Y) {
         CHECK(x==424 && r==600 && b==ROOM_WAIT_Y+44); regions|=WAIT;
     } else if (y==0 && x==0 && r==WIDTH && b==112) ++market_headers;
@@ -344,7 +349,8 @@ static void check_desk(void)
 }
 
 /* Validate the composed picture using assets, independent of the dirty regions. */
-static void check_room(const char *scene,int strip,int minutes,int progress,int wait,int motion_frame)
+static void check_room(const char *scene,int strip,int minutes,int progress,int wait,int motion_frame,
+                       int round,enum preset preset,int choosing)
 {
     CHECK(asset(-1,motion_frame>=0?"room-bobo-study":scene,expected)==0);
     if (motion_frame>=0) {
@@ -354,17 +360,34 @@ static void check_room(const char *scene,int strip,int minutes,int progress,int 
             memcpy(expected+(ROOM_MOTION_Y+y)*(WIDTH/8)+ROOM_MOTION_X/8,
                    animation+motion_frame*ROOM_MOTION_FRAME_BYTES+y*ROOM_MOTION_ROW,ROOM_MOTION_ROW);
     }
-    copy_tile(expected,room_tiles,176,104,176,strip*106,280,48);
-    copy_tile(expected,room_tiles,40,714,40,strip*106+48,560,56);
+    fill_tile(expected,24,24,584,72,0);
+    copy_tile(expected,room_tiles,32,26,320,400,144,51);
+    if (strip==0)
+        copy_tile(expected,room_tiles,464,26,464,400,120,51);
+    copy_tile(expected,room_tiles,176,104,0,strip*40,280,40);
+    static const int actions[]={0,1,2,3,1,2,5,4,1,2,6};
+    CHECK(strip>=0 && strip<(int)(sizeof actions/sizeof *actions));
+    copy_tile(expected,room_tiles,144,714,288,actions[strip]*56,344,56);
+    fill_tile(expected,224,162,264,80,0);
     if (minutes>=10)
-        copy_tile(expected,room_tiles,256,162,minutes/10*56,752,56,80);
-    copy_tile(expected,room_tiles,minutes>=10?312:288,162,minutes%10*56,752,56,80);
-    for (int index=0;index<progress;++index)
-        fill_tile(expected,128+index*80,276,56,19,0xff);
+        copy_tile(expected,room_tiles,232,162,minutes/10*56,760,56,80);
+    copy_tile(expected,room_tiles,minutes>=10?288:264,162,minutes%10*56,760,56,80);
+    copy_tile(expected,room_tiles,minutes>=10?352:328,190,336,456,104,52);
+    copy_tile(expected,room_tiles,strip==0?312:232,244,0,448+28*round,160,26);
+    if (strip==0)
+        copy_tile(expected,room_tiles,152,244,0,560+28*preset,160,26);
+    fill_tile(expected,120,270,392,32,0);
+    if (strip!=0) for (int index=0;index<5;++index)
+        fill_tile(expected,184+index*56,index<progress?280:282,40,index<progress?6:2,0xff);
+    if (choosing) {
+        static const enum preset order[]={SHORT,CLASSIC,LONG};
+        for (int i=0; i<3; ++i)
+            copy_tile(expected,room_tiles,48+184*i,318,48+184*i,preset==order[i]?704:648,168,56);
+    }
     if (wait)
-        copy_tile(expected,room_tiles,424,788,456,0,176,44);
+        copy_tile(expected,room_tiles,424,788,456,456,176,44);
     const char *pulse = strip == 1 && motion_frame < 0 && !strcmp(scene,"room-bobo-study") ?
-                        "room-bobo-focus" : strip == 4 && motion_frame == 9 ? "room-bobo-break" : NULL;
+                        "room-bobo-focus" : (strip == 4 || strip == 8) && motion_frame == 9 ? "room-bobo-break" : NULL;
     if (pulse) {
         int first = strip == 1 ? 11 : 9;
         static uint8_t animation[ROOM_MOTION_BYTES];
@@ -401,11 +424,15 @@ struct action_event {
     int sprite;
     int end_x,end_y;
     int walk_x,walk_frame,walk_direction,walk_refreshes;
+    int round, choosing;
+    enum preset preset;
 };
 #define TAP(t,xx,yy) {.at=t,.x=xx,.y=yy}
 #define DESK_VIEW(t,panel,state,which,upper,lower) {t,-1,0,panel,state,which,0,0,0,0,-1,upper,lower}
 #define ROOM_VIEW(t,s,m,p,w,b,dirty) {t,-1,0,ROOM,0,0,s,m,p,w,dirty,b,NULL}
 #define ROOM_MOTION_VIEW(t,s,m,p,w,b,f,dirty) {t,-1,0,ROOM,0,0,s,m,p,w,dirty,b,NULL,f+1}
+#define RHYTHM_VIEW(t,s,m,p,r,c,n,b,f,dirty) \
+    {.at=t,.x=-1,.pan=ROOM,.strip=s,.minutes=m,.progress=p,.round=r,.preset=c,.choosing=n,.body=b,.sprite=(f)+1,.region_mask=dirty}
 #define BOBO_VIEW(t,state,clip,frame,offset,mirror,hide,lower) \
     {t,-1,0,CLOSED,state,1,frame,offset,mirror,hide,-1,"bobo-motion-" clip,lower,1}
 #define REPLY_VIEW(t,page,refreshes) \
@@ -415,8 +442,8 @@ struct action_event {
 #define SWIPE(t,xx,yy,ex,ey) {.at=t,.x=xx,.y=yy,.end_x=ex,.end_y=ey}
 static const struct action_event live[] = {
     TAP(1200,61,50),
-    ROOM_VIEW(1240,0,25,0,0,"room-bobo-ready",FULL|DESK),TAP(1300,100,741),
-    ROOM_MOTION_VIEW(1310,1,25,0,0,"room-bobo-focus",0,STATUS|ACTIONS),
+    ROOM_VIEW(1240,0,25,0,0,"room-bobo-ready",FULL|DESK),TAP(1300,250,741),
+    ROOM_MOTION_VIEW(1310,1,25,0,0,"room-bobo-focus",0,STATUS|ACTIONS|ROOM_NAV|CONTEXT|PROGRESS),
     ROOM_MOTION_VIEW(1530,1,25,0,0,"room-bobo-focus",1,SCENE),
     ROOM_MOTION_VIEW(1760,1,25,0,0,"room-bobo-focus",2,SCENE),
     ROOM_MOTION_VIEW(1990,1,25,0,0,"room-bobo-focus",3,SCENE),
@@ -441,12 +468,12 @@ static const struct action_event live[] = {
     ROOM_VIEW(66000,1,24,0,0,"room-bobo-study",WAIT),
     ROOM_VIEW(300900,1,21,0,0,"room-bobo-study",DIGITS),
     ROOM_VIEW(302000,1,20,1,0,"room-bobo-study",DIGITS|PROGRESS),
-    TAP(303100,100,741),ROOM_VIEW(303200,2,20,1,0,"room-bobo-study",STATUS|ACTIONS),
+    TAP(303100,250,741),ROOM_VIEW(303200,2,20,1,0,"room-bobo-study",STATUS|ACTIONS),
     TAP(304100,92,50),DESK_VIEW(304200,CLOSED,2,1,NULL,"working"),
     TAP(306100,61,50),
     ROOM_VIEW(306200,2,20,1,0,"room-bobo-study",-1),
     ROOM_VIEW(703000,2,20,1,0,"room-bobo-study",0),
-    TAP(703100,100,741),ROOM_VIEW(703300,1,20,1,0,"room-bobo-study",STATUS|ACTIONS),
+    TAP(703100,250,741),ROOM_VIEW(703300,1,20,1,0,"room-bobo-study",STATUS|ACTIONS),
     ROOM_VIEW(1001900,1,15,2,0,"room-bobo-study",DIGITS|PROGRESS),
     ROOM_VIEW(1901200,1,1,4,0,"room-bobo-study",DIGITS|PROGRESS),
     ROOM_MOTION_VIEW(1901310,3,0,5,0,"room-bobo-finish",0,DIGITS|PROGRESS|STATUS|ACTIONS),
@@ -461,7 +488,7 @@ static const struct action_event live[] = {
     ROOM_MOTION_VIEW(1903560,3,0,5,1,"room-bobo-finish",8,WAIT),
     ROOM_MOTION_VIEW(1903650,3,0,5,1,"room-bobo-finish",9,SCENE),
     ROOM_MOTION_VIEW(1903900,3,0,5,1,"room-bobo-finish",9,0),
-    TAP(1904000,100,741),
+    TAP(1904000,250,741),
     ROOM_MOTION_VIEW(1904010,4,5,5,1,"room-bobo-break",0,STATUS|ACTIONS|DIGITS),
     ROOM_MOTION_VIEW(1904270,4,5,5,1,"room-bobo-break",1,SCENE),
     ROOM_MOTION_VIEW(1904530,4,5,5,1,"room-bobo-break",2,SCENE),
@@ -476,19 +503,19 @@ static const struct action_event live[] = {
     ROOM_MOTION_VIEW(1906700,4,5,5,1,"room-bobo-break",9,FULL),
     ROOM_MOTION_VIEW(2203900,4,1,5,0,"room-bobo-break",9,DIGITS|WAIT),
     ROOM_MOTION_VIEW(2204200,6,0,5,0,"room-bobo-break",9,DIGITS|STATUS|ACTIONS),
-    TAP(2205000,100,741),
-    ROOM_MOTION_VIEW(2205100,1,25,0,0,"room-bobo-focus",0,SCENE|STATUS|ACTIONS|DIGITS|PROGRESS),
-    ROOM_MOTION_VIEW(2205510,1,25,0,0,"room-bobo-focus",2,SCENE),
-    ROOM_MOTION_VIEW(2205830,1,25,0,0,"room-bobo-focus",3,SCENE),
-    ROOM_MOTION_VIEW(2206170,1,25,0,0,"room-bobo-focus",4,SCENE),
-    ROOM_MOTION_VIEW(2206520,1,25,0,0,"room-bobo-focus",6,SCENE),
-    TAP(2206600,440,741),ROOM_VIEW(2206750,0,25,0,0,"room-bobo-ready",SCENE|STATUS|ACTIONS),
-    TAP(2206900,100,741),
-    ROOM_MOTION_VIEW(3706940,3,0,5,0,"room-bobo-finish",0,-1),
-    TAP(3707000,100,741),
-    ROOM_MOTION_VIEW(3707050,4,5,5,0,"room-bobo-break",0,SCENE|STATUS|ACTIONS|DIGITS),
+    TAP(2205000,250,741),
+    RHYTHM_VIEW(2205100,1,25,0,1,CLASSIC,0,"room-bobo-focus",0,SCENE|STATUS|ACTIONS|DIGITS|PROGRESS|CONTEXT),
+    RHYTHM_VIEW(2205510,1,25,0,1,CLASSIC,0,"room-bobo-focus",2,SCENE),
+    RHYTHM_VIEW(2205830,1,25,0,1,CLASSIC,0,"room-bobo-focus",3,SCENE),
+    RHYTHM_VIEW(2206170,1,25,0,1,CLASSIC,0,"room-bobo-focus",4,SCENE),
+    RHYTHM_VIEW(2206520,1,25,0,1,CLASSIC,0,"room-bobo-focus",6,SCENE),
+    TAP(2206600,440,741),RHYTHM_VIEW(2206750,0,25,0,1,CLASSIC,0,"room-bobo-ready",-1,SCENE|STATUS|ACTIONS|ROOM_NAV|CONTEXT|PROGRESS),
+    TAP(2206900,250,741),
+    RHYTHM_VIEW(3706940,3,0,5,1,CLASSIC,0,"room-bobo-finish",0,-1),
+    TAP(3707000,250,741),
+    RHYTHM_VIEW(3707050,4,5,5,1,CLASSIC,0,"room-bobo-break",0,SCENE|STATUS|ACTIONS|DIGITS),
     TAP(3707100,92,50),TAP(3707250,61,50),
-    ROOM_MOTION_VIEW(3707300,4,5,5,0,"room-bobo-break",9,FULL),
+    RHYTHM_VIEW(3707300,4,5,5,1,CLASSIC,0,"room-bobo-break",9,FULL),
     TAP(3707390,92,50),TAP(3707500,550,50)
 };
 static const struct action_event demo_events[] = {
@@ -498,7 +525,7 @@ static const struct action_event demo_events[] = {
     TAP(1800,210,797),DESK_VIEW(1850,CLOSED,2,1,NULL,"working"),
     TAP(1900,350,797),DESK_VIEW(1950,CLOSED,3,1,NULL,"waiting_approval"),
     TAP(2000,500,797),DESK_VIEW(2550,CLOSED,4,1,NULL,"done"),
-    TAP(2650,61,50),TAP(2700,100,741),
+    TAP(2650,61,50),TAP(2700,250,741),
     ROOM_MOTION_VIEW(2750,1,25,0,0,"room-bobo-focus",0,-1),
     TAP(2800,92,50),DESK_VIEW(2950,CLOSED,4,1,NULL,"done"),
     TAP(3100,550,50)
@@ -521,12 +548,43 @@ static const struct action_event default_pet_events[] = {
     TAP(1300,61,50),ROOM_VIEW(1350,0,25,0,0,"room-bobo-ready",FULL),
     TAP(1400,92,50),BOBO_VIEW(1450,2,"work",9,0,0,0,"working"),TAP(1500,550,50)
 };
+static const struct action_event rhythm_events[] = {
+    TAP(1200,61,50),RHYTHM_VIEW(1240,0,25,0,0,CLASSIC,0,"room-bobo-ready",-1,FULL),
+    TAP(1300,520,50),RHYTHM_VIEW(1350,0,25,0,0,CLASSIC,1,"room-bobo-ready",-1,MENU),
+    TAP(1400,314,390),RHYTHM_VIEW(1450,0,25,0,0,CLASSIC,0,"room-bobo-ready",-1,MENU),
+    TAP(1500,520,50),TAP(1550,500,345),
+    RHYTHM_VIEW(1600,0,50,0,0,LONG,0,"room-bobo-ready",-1,MENU|DIGITS|CONTEXT),
+    TAP(1650,250,741),RHYTHM_VIEW(1660,1,50,0,0,LONG,0,"room-bobo-focus",0,STATUS|ACTIONS|ROOM_NAV|CONTEXT|PROGRESS),
+    TAP(1750,440,741),RHYTHM_VIEW(1800,0,50,0,0,LONG,0,"room-bobo-ready",-1,STATUS|ACTIONS|ROOM_NAV|CONTEXT|PROGRESS|SCENE),
+    TAP(1850,520,50),TAP(1900,100,345),
+    RHYTHM_VIEW(1950,0,15,0,0,SHORT,0,"room-bobo-ready",-1,MENU|DIGITS|CONTEXT),
+    TAP(2100,250,741),RHYTHM_VIEW(182120,1,12,1,0,SHORT,0,"room-bobo-study",-1,-1),
+    RHYTHM_VIEW(902120,3,0,5,0,SHORT,0,"room-bobo-finish",0,-1),
+    TAP(902200,250,741),RHYTHM_VIEW(902220,4,3,5,0,SHORT,0,"room-bobo-break",0,-1),
+    RHYTHM_VIEW(1082220,6,0,5,0,SHORT,0,"room-bobo-break",9,-1),
+    TAP(1082300,250,741),
+    RHYTHM_VIEW(1082320,1,15,0,1,SHORT,0,"room-bobo-focus",0,-1),
+    TAP(1982400,250,741),TAP(2162500,250,741),
+    RHYTHM_VIEW(2162520,1,15,0,2,SHORT,0,"room-bobo-focus",0,-1),
+    TAP(3062600,250,741),TAP(3242700,250,741),
+    RHYTHM_VIEW(3242720,1,15,0,3,SHORT,0,"room-bobo-focus",0,-1),
+    RHYTHM_VIEW(4142720,7,0,5,3,SHORT,0,"room-bobo-finish",0,-1),
+    TAP(4142800,250,741),RHYTHM_VIEW(4142820,8,15,5,3,SHORT,0,"room-bobo-break",0,-1),
+    RHYTHM_VIEW(5042820,10,0,5,3,SHORT,0,"room-bobo-break",9,-1),
+    TAP(5042900,250,741),RHYTHM_VIEW(5042920,1,15,0,0,SHORT,0,"room-bobo-focus",0,-1),
+    TAP(5043000,440,741),
+    RHYTHM_VIEW(5043040,0,15,0,0,SHORT,0,"room-bobo-ready",-1,SCENE|STATUS|ACTIONS|ROOM_NAV|CONTEXT|PROGRESS),
+    TAP(5043100,520,50),RHYTHM_VIEW(5043140,0,15,0,0,SHORT,1,"room-bobo-ready",-1,MENU),
+    TAP(5043200,92,50),TAP(5043300,61,50),
+    RHYTHM_VIEW(5043350,0,15,0,0,SHORT,0,"room-bobo-ready",-1,FULL),
+    TAP(5043400,92,50),TAP(5043500,550,50)
+};
 #define MARKET_VIEW(t,asset,edited,offline,cards,footer) {t,-1,0,MARKET,0,0,edited,footer,cards,offline,-1,asset,NULL}
 #define MARKET_WALK_VIEW(t,img,edited,cards,xx,frame,direction,refreshes) \
     {.at=t,.x=-1,.pan=MARKET,.strip=edited,.progress=cards,.region_mask=-1,.body=img, \
      .walk_x=xx,.walk_frame=frame,.walk_direction=direction,.walk_refreshes=refreshes}
 static const struct action_event market_events[] = {
-    TAP(1200,61,50),TAP(1300,100,741),
+    TAP(1200,61,50),TAP(1300,250,741),
     ROOM_MOTION_VIEW(2450,1,25,0,0,"room-bobo-focus",4,-1),
     TAP(2600,92,50),TAP(2800,134,50),
     MARKET_VIEW(2810,"boboview-empty",0,0,0,0),
@@ -717,13 +775,14 @@ static int poll(struct pollfd *readers,unsigned count,int timeout)
     if (e->x<0) {
         int observed=regions;
         int recurring=e->pan==ROOM && ((e->strip==1 && !e->sprite && !strcmp(e->body,"room-bobo-study")) ||
-                       (e->strip==4 && e->sprite==10));
+                       ((e->strip==4 || e->strip==8) && e->sprite==10));
         if (recurring && !(e->region_mask&SCENE))
             observed &= ~SCENE;
         if (e->region_mask>=0 && observed!=e->region_mask)
-            failure((int)(1000000000+clock_now*256+regions));
+            refresh_failure(observed,e->region_mask,(int)clock_now);
         if (e->pan==ROOM) {
-            check_room(e->body,e->strip,e->minutes,e->progress,e->wait,e->sprite-1);
+            check_room(e->body,e->strip,e->minutes,e->progress,e->wait,e->sprite-1,
+                       e->round,e->preset,e->choosing);
             if (e->sprite && !recurring && e->region_mask>=0)
                 CHECK(e->region_mask&SCENE ? motion_refreshes >= 1 : motion_refreshes == 0);
         } else if (e->pan==MARKET) {
@@ -882,11 +941,47 @@ static void test_motion_rhythm(void)
     }
 }
 
+static void test_preset_timer(void)
+{
+    struct pomodoro timer = {0};
+    int64_t start = 1000;
+    struct toolbar_view ready = toolbar_view(ROOM,&timer,start);
+    CHECK(room_minutes(ready)==25 && ready.round==0);
+    CHECK(hit_control(520,50,0,0,ready)==TOGGLE_PRESETS);
+    toolbar_control(ROOM,&timer,TOGGLE_PRESETS,start);
+    struct toolbar_view menu = toolbar_view(ROOM,&timer,start);
+    CHECK(hit_control(313,345,0,0,menu)==CHOOSE_CLASSIC);
+    CHECK(hit_control(225,345,0,0,menu)==DISMISS_PRESETS);
+    CHECK(hit_control(250,741,0,0,menu)==DISMISS_PRESETS);
+    toolbar_control(ROOM,&timer,CHOOSE_LONG,start);
+    toolbar_control(ROOM,&timer,START_FOCUS,start);
+    CHECK(timer.deadline==start+50*MINUTE && !timer.choosing);
+    CHECK(room_progress(toolbar_view(ROOM,&timer,start+10*MINUTE-1))==0);
+    CHECK(room_progress(toolbar_view(ROOM,&timer,start+10*MINUTE))==1);
+    CHECK(hit_control(520,50,0,0,toolbar_view(ROOM,&timer,start))==NONE);
+    toolbar_control(ROOM,&timer,END_TIMER,start+1);
+    CHECK(timer.stage==TIMER_OFF && timer.round==0 && timer.preset==LONG);
+    toolbar_control(ROOM,&timer,START_FOCUS,start+2);
+    toolbar_control(ROOM,&timer,END_TIMER,timer.deadline);
+    CHECK(timer.stage==FOCUS_DONE && timer.round==0);
+    toolbar_control(ROOM,&timer,START_BREAK,start+50*MINUTE+10);
+    CHECK(timer.deadline==start+60*MINUTE+10);
+    toolbar_control(ROOM,&timer,END_TIMER,start+50*MINUTE+20);
+    CHECK(timer.round==1 && timer.preset==LONG && timer.stage==TIMER_OFF);
+    timer.round=3;
+    toolbar_control(ROOM,&timer,START_FOCUS,start);
+    toolbar_control(ROOM,&timer,START_BREAK,timer.deadline);
+    CHECK(timer.stage==BREAK && timer.deadline==start+65*MINUTE);
+    toolbar_control(ROOM,&timer,END_TIMER,start+50*MINUTE+1);
+    CHECK(timer.round==0 && timer.preset==LONG && timer.stage==TIMER_OFF);
+}
+
 EXPORT(test) int test(int demo,int rotate,int english)
 {
     english_assets=english;
     test_time();
     test_motion_rhythm();
+    test_preset_timer();
     clock_now=demo==5?1200:1000;
     rotation=rotate;
     regions=motion_refreshes=0;
@@ -902,9 +997,10 @@ EXPORT(test) int test(int demo,int rotate,int english)
     bobo_revision=0;
     memset(market_cards,0,sizeof market_cards);
     event_index=0;
-    events=note_test?note_events:reply_test?reply_events:demo==6?default_pet_events:bobo_test?bobo_events:demo==4?market_demo_events:demo==3?market_events:
+    events=demo==9?rhythm_events:note_test?note_events:reply_test?reply_events:demo==6?default_pet_events:bobo_test?bobo_events:demo==4?market_demo_events:demo==3?market_events:
            demo==2?work_events:demo?demo_events:live;
-    event_count=note_test?sizeof note_events/sizeof *note_events:
+    event_count=demo==9?sizeof rhythm_events/sizeof *rhythm_events:
+                note_test?sizeof note_events/sizeof *note_events:
                 reply_test?sizeof reply_events/sizeof *reply_events:
                 demo==6?sizeof default_pet_events/sizeof *default_pet_events:
                 bobo_test?sizeof bobo_events/sizeof *bobo_events:

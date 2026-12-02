@@ -21,12 +21,10 @@ const bytes = fs.readFileSync(process.env.KOBO_SIM_WASM);
 const cache = new Map();
 let english = false;
 const {instance} = await WebAssembly.instantiate(bytes, {env: {
+    refresh_failure(observed, expected, at) {
+        throw Error(`Unexpected refresh mask ${observed}, expected ${expected} at simulated millisecond ${at}`);
+    },
     failure(code) {
-        if (code >= 1000000000) {
-            const event = code - 1000000000;
-            throw Error("Unexpected refresh mask " + (event % 256) +
-                        " at simulated millisecond " + Math.floor(event / 256));
-        }
         if (code >= 80000000) {
             const event = code - 80000000;
             throw Error("Wrong framebuffer pixels at simulated millisecond " + Math.floor(event / 100) +
@@ -66,11 +64,12 @@ const {instance} = await WebAssembly.instantiate(bytes, {env: {
         return 0;
     }
 }});
-for (const locale of ["zh-TW", "en"]) for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8]) for (const rotation of [0, 2]) {
+for (const locale of ["zh-TW", "en"]) for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8, 9]) for (const rotation of [0, 2]) {
     if (locale === "en" && demo === 2) continue; // Rice is hidden from the current app.
     english = locale === "en";
     instance.exports.test(demo, rotation, english);
-    console.log("Passed", demo === 8 ? "Desk note toggle, reply position and state changes" :
+    console.log("Passed", demo === 9 ? "Pomodoro presets, four rounds and long break" :
+                          demo === 8 ? "Desk note toggle, reply position and state changes" :
                           demo === 7 ? "Inline reply gestures, local refresh and stale responses" :
                           demo === 6 ? "Bobo startup, direct timer shortcut and return" :
                           demo === 5 ? "Bobo motion, touch interruption and live state" :

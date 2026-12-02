@@ -302,21 +302,42 @@ def _room_ui(language=ZH):
 
     image = Image.new("L", SIZE, 255)
     draw = ImageDraw.Draw(image)
-    # Stage titles and controls share a strip. Coordinates match the native painter.
-    for index, (title, action, can_end) in enumerate((
-        ("準備專注", "開始 25 分鐘", False), ("專注中", "暫停", True),
-        ("專注暫停", "繼續", True), ("專注結束", "開始休息", False),
-        ("休息中", "暫停", True), ("休息暫停", "繼續", True),
-        ("休息結束", "開始下一輪", False),
+    # Tile coordinates match the native painter in fullscreen.c.
+    for index, title in enumerate((
+        "專注房間", "專注中", "專注暫停", "專注結束", "休息中", "休息暫停",
+        "休息結束", "專注結束", "長休息中", "長休息暫停", "長休息結束",
     )):
-        y = index * 106
-        draw.text((316, y + 24), tr(language, title), fill=0, font=_font(32), anchor="mm")
-        _button(draw, (40, y + 50, 328, y + 100), tr(language, action))
+        draw.text((140, index * 40 + 20), tr(language, title), fill=0, font=_font(27), anchor="mm")
+    for index, label in enumerate(("開始專注", "暫停", "繼續", "開始休息", "開始長休息", "開始下一輪", "開始下一組")):
+        y = index * 56
+        can_end = index in (1, 2)
+        x0, x1 = (288, 471) if can_end else (336, 583)
+        draw.rounded_rectangle((x0, y + 2, x1, y + 52), radius=3, fill=0)
+        draw.text(((x0 + x1 + 1) // 2, y + 27), tr(language, label), fill=255,
+                  font=_font(23), anchor="mm")
         if can_end:
-            _button(draw, (344, y + 50, 592, y + 100), tr(language, "結束本輪"))
-    draw.text((541, 22), tr(language, "有問題待答"), fill=0, font=_font(23), anchor="mm")
+            draw.text((560, y + 27), tr(language, "結束本輪"), fill=0, font=_font(20), anchor="mm")
+    draw.text((392, 425), tr(language, "← 返回桌寵"), fill=0, font=_font(19), anchor="mm")
+    draw.text((524, 425), tr(language, "節奏"), fill=0, font=_font(22), anchor="mm")
+    draw.text((544, 478), tr(language, "有問題待答"), fill=0, font=_font(23), anchor="mm")
+    draw.text((336, 483), tr(language, "分鐘"), fill=0, font=_font(22), anchor="lm")
+    for index in range(4):
+        draw.text((80, 461 + index * 28), tr(language, "第 {round}／4 輪", round=index + 1),
+                  fill=0, font=_font(20), anchor="mm")
+    for index, minutes in enumerate((5, 3, 10)):
+        draw.text((80, 573 + index * 28), tr(language, "休息 {minutes} 分鐘", minutes=minutes),
+                  fill=0, font=_font(20), anchor="mm")
+    for selected in (False, True):
+        y = 648 + 56 * selected
+        for index, (label, rhythm) in enumerate((("短專注", "15 / 3"), ("經典", "25 / 5"), ("長專注", "50 / 10"))):
+            x = 48 + index * 184
+            draw.rounded_rectangle((x, y + 1, x + 167, y + 54), radius=4, outline=0, width=2,
+                                   fill=0 if selected else 255)
+            color = 255 if selected else 0
+            draw.text((x + 84, y + 15), tr(language, label), fill=color, font=_font(19), anchor="mm")
+            draw.text((x + 84, y + 39), rhythm, fill=color, font=_font(18), anchor="mm")
     for digit in range(10):
-        draw.text((digit * 56 + 28, 791), str(digit), fill=0, font=_font(72), anchor="mm")
+        draw.text((digit * 56 + 28, 800), str(digit), fill=0, font=_font(72), anchor="mm")
     return _monochrome(image)
 
 

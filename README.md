@@ -53,6 +53,8 @@ If the Kobo shows Antigravity as **Working** and the quota bars are missing, che
 
 Starting a focus session plays a 12-frame opening as the timer starts. Bobo taps the calculator during focus and breathes gently during breaks. The desk pet and boboView also move more often.
 
+Open **Rhythm** before starting a focus session to choose 15/3, 25/5, or 50/10 minutes. A set has four focus rounds, with a 15-minute long break after the fourth. Start each break and focus round when you're ready. [Pomodoro controls](docs/installation.md#番茄鐘)
+
 For the bilingual update, install the new native package over USB once. Afterward, save **繁體中文** or **English** in the Windows console. The console switches immediately and the web page switches on refresh. The native app switches the next time it opens while connected to Windows. Offline launches use the last applied language. A running Pomodoro keeps counting in its current language.
 
 ## More information

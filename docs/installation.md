@@ -37,6 +37,14 @@ Windows 的 IP 或連接埠改變時需要更新 Kobo 配對。改埠後也請�
 
 若要移除 boboCoding，可在 Kobo 接上 USB 後，移除 `.adds/nm/kobo-desk-pet` 選單設定、`.adds/nm/.bobocoding-mouse.png` 與 `.adds/kobo-desk-pet/` 目錄。安全退出並重啟 Kobo，原先安裝的 NickelMenu 可繼續使用。
 
+## 番茄鐘
+
+從桌寵點碼錶進入專注房間。預設的經典節奏是專注 25 分鐘、短休 5 分鐘。準備畫面上的「節奏」也可選 15／3 或 50／10。所選節奏在本次開啟 boboCoding 期間有效。
+
+每組四輪。完成一輪後按下休息按鈕，第四輪後為 15 分鐘長休。休息結束後，按按鈕開始下一輪或下一組。提早結束一輪專注可從該輪重來，提早結束休息則可接下一輪。
+
+番茄鐘由 Kobo 本機計時。返回桌寵、在 boboView 看行情或暫時失去區網連線時會繼續倒數。退出 boboCoding 後再開啟會從新的一組開始。
+
 ## 啟用 Hooks
 
 1. 開啟「Kobo 與工具」，在 Codex、Antigravity、Claude Code 或 Gemini CLI 的對應列按「安裝／修復 Hooks」。

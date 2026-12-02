@@ -29,8 +29,17 @@ enum { DEFAULT_PET = 1 }; /* Bobo, the striped mouse. */
 enum { FRAME_BYTES = WIDTH / 8 * HEIGHT, ETAG_BYTES = 67, FETCH_INTERVAL = 2500 };
 enum { PET_TOP = 124, PET_GROUND = 400, ROAM_BOTTOM = 406, WALK_LIMIT = 120, STRIDE = 24 };
 enum { NAV_Y = 26, NAV_HEIGHT = 51, TOOLBAR_BOTTOM = 144 };
-enum { ROOM_STATUS_Y = 104, ROOM_DIGITS_Y = 162, ROOM_PROGRESS_Y = 270,
-       ROOM_SCENE_Y = 320, ROOM_SCENE_BOTTOM = 696, ROOM_ACTION_Y = 714, ROOM_WAIT_Y = 788 };
+enum { ROOM_NAV_TOP = 24, ROOM_NAV_BOTTOM = 96, ROOM_PRESET_X = 464,
+       ROOM_STATUS_Y = 104, ROOM_STATUS_HEIGHT = 40, ROOM_DIGITS_Y = 162,
+       ROOM_CONTEXT_Y = 244, ROOM_CONTEXT_HEIGHT = 26, ROOM_PROGRESS_Y = 270,
+       ROOM_MENU_Y = 318, ROOM_MENU_HEIGHT = 56, ROOM_MENU_X = 48, ROOM_MENU_STEP = 184,
+       ROOM_MENU_WIDTH = 168, ROOM_SCENE_Y = 392, ROOM_SCENE_BOTTOM = 696,
+       ROOM_ACTION_X = 144, ROOM_ACTION_WIDTH = 344, ROOM_ACTION_Y = 714,
+       ROOM_ACTION_HEIGHT = 56, ROOM_WAIT_Y = 788 };
+/* Source coordinates in the bilingual room-ui atlas. */
+enum { ROOM_ATLAS_ACTION_X = 288, ROOM_ATLAS_NAV_X = 320, ROOM_ATLAS_NAV_Y = 400,
+       ROOM_ATLAS_WAIT_X = 456, ROOM_ATLAS_WAIT_Y = 456, ROOM_ATLAS_UNIT_X = 336,
+       ROOM_ATLAS_CONTEXT_Y = 448, ROOM_ATLAS_MENU_Y = 648, ROOM_ATLAS_DIGITS_Y = 760 };
 /* Match the byte-aligned scene crop in kobo_room_motion.py. */
 enum { ROOM_MOTION_X = 88, ROOM_MOTION_Y = 400, ROOM_MOTION_WIDTH = 536,
        ROOM_MOTION_HEIGHT = 248, ROOM_MOTION_FRAMES = 10, ROOM_MOTION_MS = 260,
@@ -80,14 +89,22 @@ static volatile sig_atomic_t stopping;
 
 enum panel { CLOSED, ROOM, MARKET };
 enum timer_stage { TIMER_OFF, FOCUS, BREAK, FOCUS_DONE, BREAK_DONE };
+enum preset { CLASSIC, SHORT, LONG, PRESET_COUNT };
 enum control { NONE, EXIT, SHOW_TIMER, SHOW_MARKET, CLOSE_PANEL,
                START_FOCUS, START_BREAK, PAUSE_TIMER, RESUME_TIMER, END_TIMER,
+               TOGGLE_PRESETS, CHOOSE_SHORT, CHOOSE_CLASSIC, CHOOSE_LONG, DISMISS_PRESETS,
                PET_TAP, REPLY_PREVIOUS, REPLY_NEXT, TOGGLE_NOTE, FIRST_DEMO };
-enum { MINUTE = 60000, FOCUS_MINUTES = 25, BREAK_MINUTES = 5 };
+enum { MINUTE = 60000, FOCUS_MINUTES = 25, BREAK_MINUTES = 5,
+       CYCLE_ROUNDS = 4, LONG_BREAK_MINUTES = 15 };
+static const struct { int focus, rest; } presets[PRESET_COUNT] = {
+    [CLASSIC] = {FOCUS_MINUTES, BREAK_MINUTES}, [SHORT] = {15, 3}, [LONG] = {50, 10},
+};
 
 struct pomodoro {
     enum timer_stage stage;
     int64_t deadline, paused_ms;
+    enum preset preset;
+    int round, choosing;
 };
 
 struct toolbar_view {
@@ -95,6 +112,8 @@ struct toolbar_view {
     enum timer_stage stage;
     int paused;
     int minutes;
+    enum preset preset;
+    int round, choosing;
 };
 
 enum room_scene { ROOM_READY, ROOM_APPROACH, ROOM_OPENING, ROOM_STUDY,
@@ -145,9 +164,15 @@ static void timer_tick(struct pomodoro *timer, int64_t now)
 static void timer_action(struct pomodoro *timer, enum control control, int64_t now)
 {
     if (control == START_FOCUS && (timer->stage == TIMER_OFF || timer->stage == BREAK_DONE)) {
-        *timer = (struct pomodoro){.stage = FOCUS, .deadline = now + FOCUS_MINUTES * MINUTE};
+        if (timer->stage == BREAK_DONE)
+            timer->round = (timer->round + 1) % CYCLE_ROUNDS;
+        timer->stage = FOCUS;
+        timer->deadline = now + presets[timer->preset].focus * MINUTE;
+        timer->choosing = 0;
     } else if (control == START_BREAK && timer->stage == FOCUS_DONE) {
-        *timer = (struct pomodoro){.stage = BREAK, .deadline = now + BREAK_MINUTES * MINUTE};
+        int minutes = timer->round == CYCLE_ROUNDS - 1 ? LONG_BREAK_MINUTES : presets[timer->preset].rest;
+        timer->stage = BREAK;
+        timer->deadline = now + minutes * MINUTE;
     } else if (control == PAUSE_TIMER && timer->deadline) {
         timer->paused_ms = timer->deadline - now;
         timer->deadline = 0;
@@ -155,7 +180,19 @@ static void timer_action(struct pomodoro *timer, enum control control, int64_t n
         timer->deadline = now + timer->paused_ms;
         timer->paused_ms = 0;
     } else if (control == END_TIMER && (timer->stage == FOCUS || timer->stage == BREAK)) {
-        *timer = (struct pomodoro){0};
+        if (timer->stage == BREAK)
+            timer->round = (timer->round + 1) % CYCLE_ROUNDS;
+        timer->stage = TIMER_OFF;
+        timer->deadline = timer->paused_ms = 0;
+    } else if (timer->stage == TIMER_OFF) {
+        switch (control) {
+        case TOGGLE_PRESETS: timer->choosing = !timer->choosing; break;
+        case CHOOSE_SHORT: timer->preset = SHORT; timer->choosing = 0; break;
+        case CHOOSE_CLASSIC: timer->preset = CLASSIC; timer->choosing = 0; break;
+        case CHOOSE_LONG: timer->preset = LONG; timer->choosing = 0; break;
+        case DISMISS_PRESETS: timer->choosing = 0; break;
+        default: break;
+        }
     }
 }
 
@@ -165,6 +202,7 @@ static struct toolbar_view toolbar_view(enum panel panel, const struct pomodoro 
     return (struct toolbar_view){
         .panel = panel, .stage = timer->stage, .paused = timer->paused_ms > 0,
         .minutes = remaining > 0 ? (int)((remaining + MINUTE - 1) / MINUTE) : 0,
+        .preset = timer->preset, .round = timer->round, .choosing = timer->choosing,
     };
 }
 
@@ -180,12 +218,24 @@ static int64_t timer_wake(const struct pomodoro *timer, int64_t now)
 
 static int room_strip(struct toolbar_view view)
 {
+    int long_break = view.round == CYCLE_ROUNDS - 1;
     switch (view.stage) {
     case TIMER_OFF: return 0;
     case FOCUS: return view.paused ? 2 : 1;
-    case FOCUS_DONE: return 3;
-    case BREAK: return view.paused ? 5 : 4;
-    case BREAK_DONE: return 6;
+    case FOCUS_DONE: return long_break ? 7 : 3;
+    case BREAK: return (long_break ? 8 : 4) + view.paused;
+    case BREAK_DONE: return long_break ? 10 : 6;
+    }
+    return 0;
+}
+
+static int room_action_tile(struct toolbar_view view)
+{
+    switch (view.stage) {
+    case TIMER_OFF: return 0;
+    case FOCUS: case BREAK: return view.paused ? 2 : 1;
+    case FOCUS_DONE: return view.round == CYCLE_ROUNDS - 1 ? 4 : 3;
+    case BREAK_DONE: return view.round == CYCLE_ROUNDS - 1 ? 6 : 5;
     }
     return 0;
 }
@@ -194,7 +244,10 @@ static int room_progress(struct toolbar_view view)
 {
     switch (view.stage) {
     case TIMER_OFF: return 0;
-    case FOCUS: return (FOCUS_MINUTES - view.minutes) / 5;
+    case FOCUS: {
+        int duration = presets[view.preset].focus;
+        return (duration - view.minutes) * 5 / duration;
+    }
     case FOCUS_DONE:
     case BREAK:
     case BREAK_DONE: return 5;
@@ -209,12 +262,17 @@ static enum panel toolbar_control(enum panel panel, struct pomodoro *timer, enum
     switch (control) {
     case SHOW_TIMER: return ROOM;
     case SHOW_MARKET: return MARKET;
-    case CLOSE_PANEL: return CLOSED;
+    case CLOSE_PANEL: timer->choosing = 0; return CLOSED;
     case START_FOCUS:
     case START_BREAK:
     case PAUSE_TIMER:
     case RESUME_TIMER:
-    case END_TIMER: timer_action(timer, control, now); break;
+    case END_TIMER:
+    case TOGGLE_PRESETS:
+    case CHOOSE_SHORT:
+    case CHOOSE_CLASSIC:
+    case CHOOSE_LONG:
+    case DISMISS_PRESETS: timer_action(timer, control, now); break;
     default: break;
     }
     return panel;
@@ -585,7 +643,7 @@ static void fill_tile(uint8_t *layer, int x, int y, int width, int height, int c
 
 static int room_minutes(struct toolbar_view view)
 {
-    return view.stage == TIMER_OFF ? FOCUS_MINUTES : view.minutes;
+    return view.stage == TIMER_OFF ? presets[view.preset].focus : view.minutes;
 }
 
 static int update_room_region(const struct screen *screen, const uint8_t *bits, int initial,
@@ -647,41 +705,89 @@ static int paint_room(const struct screen *screen, const char *directory, const 
         if (paint_room_motion(screen, directory, motion_atlas, layer, motion, initial) < 0)
             return -1;
     } else if (scene_changed) {
-        if (read_pbm(directory, room_assets[pet][motion.scene], layer) < 0)
+        static uint8_t scene[FRAME_BYTES];
+        if (read_pbm(directory, room_assets[pet][motion.scene], initial ? layer : scene) < 0)
             return -1;
+        if (!initial)
+            copy_tile(layer, scene, 0, ROOM_SCENE_Y, 0, ROOM_SCENE_Y, WIDTH, ROOM_SCENE_BOTTOM - ROOM_SCENE_Y);
         if (update_room_region(screen, layer, initial, 0, ROOM_SCENE_Y, WIDTH, ROOM_SCENE_BOTTOM) < 0)
+            return -1;
+    }
+    int ready = view.stage == TIMER_OFF, old_ready = old.stage == TIMER_OFF;
+    if (initial || ready != old_ready) {
+        fill_tile(layer, 24, ROOM_NAV_TOP, 584, ROOM_NAV_BOTTOM - ROOM_NAV_TOP, 0);
+        copy_tile(layer, atlas, 32, NAV_Y, ROOM_ATLAS_NAV_X, ROOM_ATLAS_NAV_Y, 144, NAV_HEIGHT);
+        if (ready)
+            copy_tile(layer, atlas, ROOM_PRESET_X, NAV_Y, ROOM_ATLAS_NAV_X + 144, ROOM_ATLAS_NAV_Y, 120, NAV_HEIGHT);
+        if (update_room_region(screen, layer, initial, 24, ROOM_NAV_TOP, 608, ROOM_NAV_BOTTOM) < 0)
             return -1;
     }
     int strip = room_strip(view);
     if (initial || strip != room_strip(old)) {
-        int row = strip * 106;
-        copy_tile(layer, atlas, 176, ROOM_STATUS_Y, 176, row, 280, 48);
-        copy_tile(layer, atlas, 40, ROOM_ACTION_Y, 40, row + 48, 560, 56);
-        if (update_room_region(screen, layer, initial, 176, ROOM_STATUS_Y, 456, ROOM_STATUS_Y + 48) < 0 ||
-            update_room_region(screen, layer, initial, 40, ROOM_ACTION_Y, 600, ROOM_ACTION_Y + 56) < 0)
+        copy_tile(layer, atlas, 176, ROOM_STATUS_Y, 0, strip * ROOM_STATUS_HEIGHT, 280, ROOM_STATUS_HEIGHT);
+        if (update_room_region(screen, layer, initial, 176, ROOM_STATUS_Y, 456, ROOM_STATUS_Y + ROOM_STATUS_HEIGHT) < 0)
+            return -1;
+    }
+    int action = room_action_tile(view);
+    if (initial || action != room_action_tile(old)) {
+        copy_tile(layer, atlas, ROOM_ACTION_X, ROOM_ACTION_Y, ROOM_ATLAS_ACTION_X,
+                  action * ROOM_ACTION_HEIGHT, ROOM_ACTION_WIDTH, ROOM_ACTION_HEIGHT);
+        if (update_room_region(screen, layer, initial, ROOM_ACTION_X, ROOM_ACTION_Y,
+                               ROOM_ACTION_X + ROOM_ACTION_WIDTH, ROOM_ACTION_Y + ROOM_ACTION_HEIGHT) < 0)
             return -1;
     }
     int minutes = room_minutes(view);
     if (initial || minutes != room_minutes(old)) {
-        fill_tile(layer, 256, ROOM_DIGITS_Y, 112, 80, 0);
+        fill_tile(layer, 224, ROOM_DIGITS_Y, 264, 80, 0);
         if (minutes >= 10)
-            copy_tile(layer, atlas, 256, ROOM_DIGITS_Y, (minutes / 10) * 56, 752, 56, 80);
-        copy_tile(layer, atlas, minutes >= 10 ? 312 : 288, ROOM_DIGITS_Y,
-                  (minutes % 10) * 56, 752, 56, 80);
-        if (update_room_region(screen, layer, initial, 256, ROOM_DIGITS_Y, 368, ROOM_DIGITS_Y + 80) < 0)
+            copy_tile(layer, atlas, 232, ROOM_DIGITS_Y, (minutes / 10) * 56, ROOM_ATLAS_DIGITS_Y, 56, 80);
+        copy_tile(layer, atlas, minutes >= 10 ? 288 : 264, ROOM_DIGITS_Y,
+                  (minutes % 10) * 56, ROOM_ATLAS_DIGITS_Y, 56, 80);
+        copy_tile(layer, atlas, minutes >= 10 ? 352 : 328, ROOM_DIGITS_Y + 28,
+                  ROOM_ATLAS_UNIT_X, ROOM_ATLAS_WAIT_Y, 104, 52);
+        if (update_room_region(screen, layer, initial, 224, ROOM_DIGITS_Y, 488, ROOM_DIGITS_Y + 80) < 0)
+            return -1;
+    }
+    if (initial || ready != old_ready || view.round != old.round || view.preset != old.preset) {
+        fill_tile(layer, 144, ROOM_CONTEXT_Y, 344, ROOM_CONTEXT_HEIGHT, 0);
+        copy_tile(layer, atlas, ready ? 312 : 232, ROOM_CONTEXT_Y, 0,
+                  ROOM_ATLAS_CONTEXT_Y + 28 * view.round, 160, ROOM_CONTEXT_HEIGHT);
+        if (ready)
+            copy_tile(layer, atlas, 152, ROOM_CONTEXT_Y, 0,
+                      ROOM_ATLAS_CONTEXT_Y + 28 * (CYCLE_ROUNDS + view.preset), 160, ROOM_CONTEXT_HEIGHT);
+        if (update_room_region(screen, layer, initial, 144, ROOM_CONTEXT_Y, 488,
+                               ROOM_CONTEXT_Y + ROOM_CONTEXT_HEIGHT) < 0)
             return -1;
     }
     int progress = room_progress(view);
-    if (initial || progress != room_progress(old)) {
-        for (int index = 0; index < 5; ++index)
-            fill_tile(layer, 128 + index * 80, ROOM_PROGRESS_Y + 6, 56, 19,
-                      index < progress ? 0xff : 0);
+    if (initial || ready != old_ready || progress != room_progress(old)) {
+        fill_tile(layer, 120, ROOM_PROGRESS_Y, 392, 32, 0);
+        if (!ready)
+            for (int index = 0; index < 5; ++index) {
+                int ink = index < progress;
+                fill_tile(layer, 184 + index * 56, ROOM_PROGRESS_Y + (ink ? 10 : 12),
+                          40, ink ? 6 : 2, 0xff);
+            }
         if (update_room_region(screen, layer, initial, 120, ROOM_PROGRESS_Y, 512, ROOM_PROGRESS_Y + 32) < 0)
+            return -1;
+    }
+    if (initial || view.choosing != old.choosing) {
+        fill_tile(layer, ROOM_MENU_X, ROOM_MENU_Y, 536, ROOM_MENU_HEIGHT, 0);
+        if (view.choosing) {
+            static const enum preset choice_order[] = {SHORT, CLASSIC, LONG};
+            for (int i = 0; i < PRESET_COUNT; ++i) {
+                int x = ROOM_MENU_X + i * ROOM_MENU_STEP;
+                int y = ROOM_ATLAS_MENU_Y + (view.preset == choice_order[i] ? ROOM_MENU_HEIGHT : 0);
+                copy_tile(layer, atlas, x, ROOM_MENU_Y, x, y, ROOM_MENU_WIDTH, ROOM_MENU_HEIGHT);
+            }
+        }
+        if (update_room_region(screen, layer, initial, ROOM_MENU_X, ROOM_MENU_Y, ROOM_MENU_X + 536,
+                               ROOM_MENU_Y + ROOM_MENU_HEIGHT) < 0)
             return -1;
     }
     if (initial || old_wait != wait) {
         if (wait)
-            copy_tile(layer, atlas, 424, ROOM_WAIT_Y, 456, 0, 176, 44);
+            copy_tile(layer, atlas, 424, ROOM_WAIT_Y, ROOM_ATLAS_WAIT_X, ROOM_ATLAS_WAIT_Y, 176, 44);
         else
             fill_tile(layer, 424, ROOM_WAIT_Y, 176, 44, 0);
         if (update_room_region(screen, layer, initial, 424, ROOM_WAIT_Y, 600, ROOM_WAIT_Y + 44) < 0)
@@ -1032,12 +1138,22 @@ static enum control hit_control(int x, int y, int demo, int pet_offset, struct t
     if (view.panel == ROOM) {
         if (y >= NAV_Y && y < NAV_Y + NAV_HEIGHT && x >= 32 && x <= 208)
             return CLOSE_PANEL;
+        if (view.stage == TIMER_OFF && y >= NAV_Y && y < NAV_Y + NAV_HEIGHT &&
+            x >= ROOM_PRESET_X && x < ROOM_PRESET_X + 120)
+            return TOGGLE_PRESETS;
+        if (view.choosing) {
+            int offset = x - ROOM_MENU_X;
+            if (y >= ROOM_MENU_Y && y < ROOM_MENU_Y + ROOM_MENU_HEIGHT && offset >= 0 &&
+                offset / ROOM_MENU_STEP < PRESET_COUNT && offset % ROOM_MENU_STEP < ROOM_MENU_WIDTH)
+                return CHOOSE_SHORT + offset / ROOM_MENU_STEP;
+            return DISMISS_PRESETS;
+        }
         if (y < ROOM_ACTION_Y + 2 || y > ROOM_ACTION_Y + 52)
             return NONE;
         int running = view.stage == FOCUS || view.stage == BREAK;
-        if (running && x >= 344 && x <= 592)
+        if (running && x >= 336 && x < ROOM_ACTION_X + ROOM_ACTION_WIDTH)
             return END_TIMER;
-        if (x >= 40 && x <= 328) {
+        if (running ? x >= 144 && x < 328 : x >= 192 && x < 440) {
             if (running)
                 return view.paused ? RESUME_TIMER : PAUSE_TIMER;
             return view.stage == FOCUS_DONE ? START_BREAK : START_FOCUS;
