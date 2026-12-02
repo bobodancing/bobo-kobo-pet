@@ -23,6 +23,17 @@ int fullscreen(const char *directory, int demo, pid_t nickel, pid_t watchdog);
 
 static const char marker[] = "KoboDeskPet\n";
 static const char *app_dir = ".";
+static int english;
+
+int kobo_english(void)
+{
+    return english;
+}
+
+static const char *language_code(int use_english)
+{
+    return use_english ? "en" : "zh-TW";
+}
 
 static int send_all(int fd, const void *buffer, size_t length)
 {
@@ -155,7 +166,8 @@ static int open_polled_frame(const char *asset, const char *etag, char *request,
 
 int open_boboview_frame(const char *etag, char *request, size_t capacity)
 {
-    return open_polled_frame("boboview.pbm", etag, request, capacity);
+    return open_polled_frame(english ? "boboview.pbm?lang=en" : "boboview.pbm?lang=zh-TW",
+                             etag, request, capacity);
 }
 
 int open_desk_frame(int pet, const char *id, int page, int show_note,
@@ -164,42 +176,86 @@ int open_desk_frame(int pet, const char *id, int page, int show_note,
     char asset[112];
     const char *name = pet ? "striped-mouse" : "rice-mouse";
     if (*id)
-        snprintf(asset, sizeof asset, "frame.pbm?pet=%s&inline=2&note=%d&reply=%.16s&page=%d",
-                 name, show_note, id, page);
+        snprintf(asset, sizeof asset, "frame.pbm?pet=%s&inline=2&note=%d&reply=%.16s&page=%d&lang=%s",
+                 name, show_note, id, page, language_code(english));
     else
-        snprintf(asset, sizeof asset, "frame.pbm?pet=%s&inline=2&note=0", name);
+        snprintf(asset, sizeof asset, "frame.pbm?pet=%s&inline=2&note=0&lang=%s",
+                 name, language_code(english));
     return open_polled_frame(asset, etag, request, capacity);
 }
 
-static void status_response(int fd)
+static const char *paired_body(const char *asset, char *reply, size_t capacity)
 {
     struct in_addr address;
     unsigned port;
-    char token[5], request[192], upstream[MAX_STATUS] = {0};
-    if (read_host(&address, &port, token) < 0) {
-        text_response(fd, "503 Service Unavailable", "Windows host is not paired.\n");
-        return;
-    }
+    char token[5], request[192];
+    if (read_host(&address, &port, token) < 0)
+        return NULL;
     int remote = connect_ipv4(address, port);
-    if (remote < 0) {
-        text_response(fd, "503 Service Unavailable", "Windows host is unavailable.\n");
-        return;
-    }
+    if (remote < 0)
+        return NULL;
     int length = snprintf(request, sizeof request,
-        "GET /panel/%s/kobo/status.json HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n\r\n",
-        token, inet_ntoa(address), port);
+        "GET /panel/%s/kobo/%s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n\r\n",
+        token, asset, inet_ntoa(address), port);
     int count = -1;
-    if (send_all(remote, request, (size_t)length) == 0)
-        count = read_message(remote, upstream, sizeof upstream, 0);
+    if (length > 0 && (size_t)length < sizeof request &&
+        send_all(remote, request, (size_t)length) == 0)
+        count = read_message(remote, reply, capacity, 0);
     close(remote);
     int status = 0;
-    char *body = count > 0 ? strstr(upstream, "\r\n\r\n") : NULL;
-    if (!body || sscanf(upstream, "HTTP/%*s %d", &status) != 1 || status != 200) {
+    char *body = count > 0 ? strstr(reply, "\r\n\r\n") : NULL;
+    return body && sscanf(reply, "HTTP/%*s %d", &status) == 1 && status == 200 ? body + 4 : NULL;
+}
+
+static int parse_locale(const char *value)
+{
+    if (value && strcmp(value, "en\n") == 0)
+        return 1;
+    if (value && strcmp(value, "zh-TW\n") == 0)
+        return 0;
+    return -1;
+}
+
+static int choose_locale(int save)
+{
+    char path[PATH_MAX], buffer[1024];
+    int length = snprintf(path, sizeof path, "%s/language.kdp", app_dir);
+    if (length < 0 || (size_t)length >= sizeof path)
+        return 0;
+    int saved = -1;
+    FILE *file = fopen(path, "r");
+    if (file) {
+        size_t count = fread(buffer, 1, sizeof buffer - 1, file);
+        buffer[count] = '\0';
+        if (feof(file))
+            saved = parse_locale(buffer);
+        fclose(file);
+    }
+    int connected = parse_locale(paired_body("language.txt", buffer, sizeof buffer));
+    if (connected < 0)
+        return saved == 1;
+    if (save && connected != saved) {
+        char temp[PATH_MAX];
+        length = snprintf(temp, sizeof temp, "%s.tmp", path);
+        if (length > 0 && (size_t)length < sizeof temp && (file = fopen(temp, "w"))) {
+            int written = fprintf(file, "%s\n", language_code(connected));
+            if (fclose(file) != 0 || written < 0 || rename(temp, path) != 0)
+                unlink(temp);
+        }
+    }
+    return connected;
+}
+
+static void status_response(int fd, int use_english)
+{
+    char upstream[MAX_STATUS];
+    const char *body = paired_body(use_english ? "status.json?lang=en" : "status.json?lang=zh-TW",
+                                   upstream, sizeof upstream);
+    if (!body) {
         text_response(fd, "503 Service Unavailable", "Windows status is unavailable.\n");
         return;
     }
-    body += 4;
-    size_t size = (size_t)(upstream + count - body);
+    size_t size = strlen(body);
     response_header(fd, "200 OK", "application/json; charset=utf-8", size);
     send_all(fd, body, size);
 }
@@ -254,16 +310,25 @@ static void request(int fd)
         return;
     }
     char *path = uri + 1;
-    path[strcspn(path, "?")] = '\0';
+    char *query = strchr(path, '?');
+    int wants_english = query && strncmp(query + 1, "lang=en", 7) == 0 &&
+                        (query[8] == '&' || query[8] == '\0');
+    if (query)
+        *query = '\0';
     if (strcmp(path, "healthz") == 0)
         text_response(fd, "200 OK", marker);
     else if (strcmp(path, "status.json") == 0)
-        status_response(fd);
+        status_response(fd, wants_english);
+    else if (strcmp(path, "language.json") == 0) {
+        const char *body = choose_locale(0) ? "{\"language\":\"en\"}" : "{\"language\":\"zh-TW\"}";
+        response_header(fd, "200 OK", "application/json; charset=utf-8", strlen(body));
+        send_all(fd, body, strlen(body));
+    }
     else if (!*path || strcmp(path, "index.html") == 0)
         serve_file(fd, "index.html", "text/html; charset=utf-8");
     else if (strcmp(path, "pet.css") == 0)
         serve_file(fd, path, "text/css; charset=utf-8");
-    else if (strcmp(path, "pet.js") == 0)
+    else if (strcmp(path, "pet.js") == 0 || strcmp(path, "strings.js") == 0)
         serve_file(fd, path, "text/javascript; charset=utf-8");
     else if (strcmp(path, "catalog.json") == 0)
         serve_file(fd, path, "application/json; charset=utf-8");
@@ -302,6 +367,7 @@ int main(int argc, char *argv[])
         long watchdog = strtol(argv[3], &end, 10);
         if (*end || watchdog < 2 || watchdog > INT_MAX || watchdog == nickel)
             return 2;
+        english = choose_locale(1);
         return fullscreen(app_dir, !strcmp(argv[1], "--fullscreen-demo"),
                           (pid_t)nickel, (pid_t)watchdog);
     }

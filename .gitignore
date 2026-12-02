@@ -13,6 +13,8 @@ host.conf
 console.json
 watchlist.json
 desk-note.txt
+language.txt
+language.kdp
 service-*.running
 *.dpapi
 /.adds/

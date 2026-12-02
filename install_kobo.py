@@ -11,11 +11,12 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 from kindle_codex_panel.server import RFC1918_NETWORKS
-from kindle_codex_panel.boboview import MARKET_ASSETS
+from kindle_codex_panel.boboview import MARKET_ASSETS, MARKET_FRAME_ASSETS
+from kindle_codex_panel.i18n import localized_asset, web_translations
 from kindle_codex_panel.kobo_bobo_motion import BOBO_MOTION_ASSETS
 from kindle_codex_panel.kobo_room_motion import ROOM_MOTION_ASSETS
 from kindle_codex_panel.kobo_fullscreen import (
-    BOBO_ROOM_ASSETS, DEMO, IDLE_VARIANTS, ROOM_UI_ASSET, TOOLBAR_ASSET,
+    BOBO_ROOM_ASSETS, DEMO, DESK_TEXT_ASSETS, IDLE_VARIANTS, ROOM_UI_ASSET, TOOLBAR_ASSET,
 )
 from kindle_codex_panel.kobo_ui import ASSET_TYPES, BUILTIN, ROOT as WEB_SOURCE, pet_catalog
 from start_windows import PAIRING_FILE
@@ -144,10 +145,9 @@ def install(drive, url):
     for state in (*DEMO, "offline", *IDLE_VARIANTS):
         filename = f"{BUILTIN}-{state}.pbm"
         copyfile(SOURCE / "fullscreen" / filename, frames / (filename + ".kdp"))
-    binary = app / "kobo-desk-pet"
-    staged_binary = binary.with_suffix(".tmp")
-    copyfile(SOURCE / binary.name, staged_binary)
-    staged_binary.replace(binary)
+    for default in (ROOM_UI_ASSET, *BOBO_ROOM_ASSETS, *DESK_TEXT_ASSETS, *MARKET_FRAME_ASSETS):
+        asset = localized_asset(default)
+        copyfile(SOURCE / "fullscreen" / asset, frames / (asset + ".kdp"))
     web = app / "web"
     web_assets = {name for name, _ in ASSET_TYPES.values()}
     web_assets.update(frame for poses in bobo["poses"].values() for frame in poses)
@@ -157,6 +157,11 @@ def install(drive, url):
         destination.parent.mkdir(parents=True, exist_ok=True)
         copyfile(WEB_SOURCE / name, destination)
     (web / "catalog.json.kdp").write_text(json.dumps([bobo]), encoding="ascii")
+    (web / "strings.js.kdp").write_bytes(web_translations())
+    binary = app / "kobo-desk-pet"
+    staged_binary = binary.with_suffix(".tmp")
+    copyfile(SOURCE / binary.name, staged_binary)
+    staged_binary.replace(binary)
     if pairing:
         backup_name = app / "host.conf.tmp"
         backup_name.write_text(pairing, encoding="ascii")

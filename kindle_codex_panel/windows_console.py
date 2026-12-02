@@ -8,6 +8,7 @@ from threading import Thread
 import tkinter as tk
 from tkinter import messagebox, ttk
 import webbrowser
+from weakref import WeakKeyDictionary
 
 import hook_config
 import install_kobo
@@ -16,9 +17,12 @@ from start_windows import PAIRING_FILE, discover_interfaces
 from .agents import AGENT_NAMES
 from .boboview import WatchlistFile, selections
 from .boboview_sources import Providers
+from .i18n import LANGUAGES, console_text
 from .windows_integrations import endpoint, find_kobos, last_pairing, pairing_url, remember_pairing, write_pairing
 from .windows_service import ROOT, Service
-from .windows_settings import Credentials, DeskNote, NetworkSettings, NOTE_LIMIT, settings_directory
+from .windows_settings import (
+    Credentials, DeskNote, LanguagePreference, NetworkSettings, NOTE_LIMIT, settings_directory,
+)
 from .windows_taskbar import Taskbar, identify_process
 from .windows_tray import Instance, TITLE, Tray, WINDOWS_ICON
 
@@ -27,7 +31,8 @@ SURFACE, WHITE, INK, MUTED, LINE = "#f7f8fa", "#ffffff", "#17212a", "#52616c", "
 ACCENT, TINT, ERROR = "#1d604d", "#eaf5ef", "#973c2d"
 FONT = "Microsoft JhengHei UI"
 MARKETS = {"TW": "台股", "US": "美股／ETF", "KRAKEN": "Kraken"}
-MARKET_IDS = {label: market for market, label in MARKETS.items()}
+MARKET_IDS = tuple(MARKETS)
+MODES = ("區網模式", "本機預覽模式")
 
 
 def label(parent, text="", *, variable=None, size=11, bold=False, color=INK, bg=WHITE, **kwargs):
@@ -45,16 +50,27 @@ def row(parent, bg=WHITE):
     return frame
 
 
-def buttons(parent, *actions, bg=WHITE):
-    frame = row(parent, bg)
-    for title, command in actions:
-        ttk.Button(frame, text=title, command=command).pack(side="left", padx=(0, 7))
-    return frame
+class InterfaceText(tk.StringVar):
+    def __init__(self, root, translate, value=""):
+        super().__init__(root)
+        self.translate = translate
+        self.set(value)
+
+    def set(self, value):
+        self.source = value
+        self.retranslate()
+
+    def retranslate(self):
+        super().set(self.translate(self.source))
 
 
 class Console:
     def __init__(self, root, directory, instance):
         self.root, self.directory = root, directory
+        self.preferences = LanguagePreference(directory)
+        self.language = self.preferences.read()
+        self.captions = WeakKeyDictionary()
+        self.interface_texts = []
         self.service = Service(directory, legacy_pairing=PAIRING_FILE)
         self.credentials = Credentials(directory)
         self.note = DeskNote(directory)
@@ -64,9 +80,9 @@ class Console:
         self.items, self.revision, self.selected = [], None, 0
         self.interfaces = {}
         self.state, self.url = {"kind": "stopped"}, None
-        self.hook_result = {agent: tk.StringVar(value="尚未測試") for agent in AGENT_NAMES}
-        self.feedback = tk.StringVar()
-        self.source_results = {market: tk.StringVar(value="尚未執行測試") for market in MARKETS}
+        self.hook_result = {agent: self.text("尚未測試") for agent in AGENT_NAMES}
+        self.feedback = self.text()
+        self.source_results = {market: self.text("尚未執行測試") for market in MARKETS}
         self.closing = False
         self.exited = False
         try:
@@ -75,7 +91,7 @@ class Console:
             self.network = NetworkSettings()
             self.feedback.set(str(error))
 
-        root.title(TITLE)
+        root.title(self.word(TITLE))
         root.configure(bg=SURFACE)
         root.geometry("860x720")
         root.minsize(760, 700)
@@ -105,20 +121,24 @@ class Console:
         header = tk.Frame(root, bg=WHITE, padx=22, pady=12)
         header.pack(fill="x")
         tk.Label(header, image=self.small_logo, bg=WHITE).pack(side="left", padx=(0, 9))
-        label(header, "boboCoding", size=18, bold=True).pack(side="left")
-        label(header, "控制台", size=13, color=MUTED).pack(side="left", padx=8)
+        self.label(header, "boboCoding", size=18, bold=True).pack(side="left")
+        self.label(header, "控制台", size=13, color=MUTED).pack(side="left", padx=8)
         self.tabs = row(root)
         self.tab_buttons = {}
         self.body = tk.Frame(root, bg=SURFACE, padx=23, pady=15)
         self.body.pack(fill="both", expand=True)
         footer = tk.Frame(root, bg=WHITE, padx=23, pady=9, highlightbackground=LINE, highlightthickness=1)
         footer.pack(fill="x")
-        label(footer, variable=self.feedback, color=MUTED, wraplength=670).pack(side="left", fill="x", expand=True)
-        ttk.Button(footer, text="結束控制台", command=self.exit).pack(side="right")
+        exit_button = self.control(ttk.Button, footer, text="結束控制台", command=self.exit)
+        exit_button.pack(side="right")
+        feedback = self.label(footer, variable=self.feedback, color=MUTED)
+        feedback.pack(side="left", fill="x", expand=True)
+        footer.bind("<Configure>", lambda event: feedback.configure(
+            wraplength=max(50, event.width - exit_button.winfo_reqwidth() - 56)))
         self.pages = {}
         for name, build in (("總覽", self.build_home), ("自選清單", self.build_list),
                             ("行情來源", self.build_sources), ("Kobo 與工具", self.build_links)):
-            self.tab_buttons[name] = tk.Button(
+            self.tab_buttons[name] = self.control(tk.Button,
                 self.tabs, text=name, command=lambda target=name: self.select_page(target),
                 bd=0, padx=17, pady=10, bg=WHITE, fg=MUTED, activebackground=TINT, font=(FONT, 11, "bold"))
             self.tab_buttons[name].pack(side="left", padx=(8 if not self.pages else 0, 0))
@@ -126,13 +146,14 @@ class Console:
             build(self.pages[name])
         self.select_page("總覽")
         self.menu = tk.Menu(root, tearoff=False)
-        self.menu.add_command(label="開啟控制台", command=self.show)
-        self.menu.add_command(label="停止服務", command=self.stop)
+        self.menu.add_command(label=self.word("開啟控制台"), command=self.show)
+        self.menu.add_command(label=self.word("停止服務"), command=self.stop)
         self.menu.add_separator()
-        self.menu.add_command(label="結束控制台", command=self.exit)
+        self.menu.add_command(label=self.word("結束控制台"), command=self.exit)
         self.tray = None
         try:
             self.tray = Tray(root, instance, self.show, self.popup_menu)
+            self.tray.set_title(self.word(TITLE))
         except OSError:
             self.feedback.set("系統匣無法使用，關閉時會最小化視窗。")
         root.protocol("WM_DELETE_WINDOW", self.hide)
@@ -141,6 +162,65 @@ class Console:
         self.scan()
         self.reload_list()
         self.refresh_credentials()
+
+    def word(self, source):
+        return console_text(self.language, source)
+
+    def ask_yes_no(self, title, message, **options):
+        return messagebox.askyesno(self.word(title), self.word(message), **options)
+
+    def show_error(self, title, message, **options):
+        return messagebox.showerror(self.word(title), self.word(message), **options)
+
+    def text(self, value=""):
+        variable = InterfaceText(self.root, self.word, value)
+        self.interface_texts.append(variable)
+        return variable
+
+    def control(self, widget, parent, *, text, **options):
+        control = widget(parent, text=self.word(text), **options)
+        self.captions[control] = text
+        return control
+
+    def label(self, parent, text="", **options):
+        return self.control(label, parent, text=text, **options)
+
+    def buttons(self, parent, *actions, bg=WHITE):
+        frame = row(parent, bg)
+        for title, command in actions:
+            self.control(ttk.Button, frame, text=title, command=command).pack(side="left", padx=(0, 7))
+        return frame
+
+    def translate_choices(self, field, options):
+        selected = max(field.current(), 0)
+        field.configure(values=[self.word(item) for item in options])
+        field.current(selected)
+
+    def save_language(self):
+        chosen = self.language_box.current()
+        if chosen < 0:
+            return
+        language = tuple(LANGUAGES)[chosen]
+        try:
+            self.preferences.save(language)
+        except (OSError, ValueError):
+            self.feedback.set("無法儲存語言設定。請確認本機設定資料夾。")
+            return
+        self.language = language
+        self.root.title(self.word(TITLE))
+        if self.tray:
+            self.tray.set_title(self.word(TITLE))
+        for widget, source in list(self.captions.items()):
+            if widget.winfo_exists():
+                widget.configure(text=self.word(source))
+        for variable in self.interface_texts:
+            variable.retranslate()
+        for index, source in ((0, "開啟控制台"), (1, "停止服務"), (3, "結束控制台")):
+            self.menu.entryconfigure(index, label=self.word(source))
+        self.translate_choices(self.mode_box, MODES)
+        self.translate_choices(self.market_box, MARKETS.values())
+        self.render_list()
+        self.feedback.set("已儲存語言。Kobo 網頁重新整理後套用。原生版下次開啟並連上 Windows 時套用。")
 
     def select_page(self, name):
         for key, page in self.pages.items():
@@ -233,63 +313,71 @@ class Console:
         self.root.after(2500, self.poll)
 
     def build_home(self, page):
+        language = row(page, SURFACE)
+        language.pack_configure(pady=(0, 8))
+        self.label(language, "Language / 語言", bold=True, bg=SURFACE).pack(side="left", padx=(0, 9))
+        self.language_box = ttk.Combobox(language, values=tuple(LANGUAGES.values()), state="readonly", width=12)
+        self.language_box.current(tuple(LANGUAGES).index(self.language))
+        self.language_box.pack(side="left", padx=(0, 8))
+        self.control(ttk.Button, language, text="儲存語言", command=self.save_language).pack(side="left")
+
         banner = card(page, bg=TINT, pady=8)
         banner.pack(fill="x", pady=(0, 8))
         control = row(banner, TINT)
         left = tk.Frame(control, bg=TINT)
         left.pack(side="left")
-        label(left, "Windows 服務", bg=TINT, color=MUTED).pack(anchor="w")
-        self.service_text = tk.StringVar(value="正在檢查…")
-        label(left, variable=self.service_text, bg=TINT, size=19, bold=True, color=ACCENT).pack(anchor="w")
+        self.label(left, "Windows 服務", bg=TINT, color=MUTED).pack(anchor="w")
+        self.service_text = self.text("正在檢查…")
+        self.label(left, variable=self.service_text, bg=TINT, size=19, bold=True, color=ACCENT).pack(anchor="w")
         actions = tk.Frame(control, bg=TINT)
         actions.pack(side="right")
-        self.start_button = ttk.Button(actions, text="啟動服務", width=8, style="Primary.TButton", command=self.start)
-        self.stop_button = ttk.Button(actions, text="停止", width=5, command=self.stop)
-        self.restart_button = ttk.Button(actions, text="重啟", width=5, command=self.restart)
+        self.start_button = self.control(ttk.Button, actions, text="啟動服務", style="Primary.TButton", command=self.start)
+        self.stop_button = self.control(ttk.Button, actions, text="停止", command=self.stop)
+        self.restart_button = self.control(ttk.Button, actions, text="重啟", command=self.restart)
         for button in (self.start_button, self.stop_button, self.restart_button):
             button.pack(side="left", padx=(4, 0))
             button.configure(state="disabled")
-        ttk.Button(actions, text="本機預覽", width=8, command=self.preview).pack(side="left", padx=(4, 0))
+        self.control(ttk.Button, actions, text="本機預覽", command=self.preview).pack(side="left", padx=(4, 0))
 
         conn = card(page, pady=8)
         conn.pack(fill="x", pady=(0, 8))
-        label(conn, "連線模式與網路", size=13, bold=True).pack(anchor="w", pady=(0, 7))
+        self.label(conn, "連線模式與網路", size=13, bold=True).pack(anchor="w", pady=(0, 7))
         form = row(conn)
-        self.mode = tk.StringVar(value="區網模式" if self.network.mode == "lan" else "本機預覽模式")
-        mode = ttk.Combobox(form, textvariable=self.mode, state="readonly", width=13,
-                            values=("區網模式", "本機預覽模式"))
-        mode.pack(side="left", padx=(0, 7))
-        mode.bind("<<ComboboxSelected>>", lambda _: self.show_interface())
+        self.mode_box = ttk.Combobox(form, state="readonly", width=13,
+                                     values=[self.word(item) for item in MODES])
+        self.mode_box.current(0 if self.network.mode == "lan" else 1)
+        self.mode_box.pack(side="left", padx=(0, 7))
+        self.mode_box.bind("<<ComboboxSelected>>", lambda _: self.show_interface())
         self.interface = tk.StringVar()
         self.interface_box = ttk.Combobox(form, textvariable=self.interface, state="readonly", width=16)
         self.interface_box.pack(side="left", padx=(0, 7), fill="x", expand=True)
-        label(form, "連接埠", color=MUTED).pack(side="left", padx=(3, 5))
+        self.label(form, "連接埠", color=MUTED).pack(side="left", padx=(3, 5))
         self.port = tk.StringVar(value=str(self.network.port))
         ttk.Entry(form, textvariable=self.port, width=6).pack(side="left", padx=(0, 7))
         settings_row = row(conn)
         settings_row.pack_configure(pady=(7, 0))
-        ttk.Button(settings_row, text="儲存設定", width=9, command=self.save_network).pack(side="right")
-        ttk.Button(settings_row, text="重新偵測", width=9, command=self.scan).pack(side="right", padx=7)
-        self.network_note = tk.StringVar()
-        label(settings_row, variable=self.network_note, size=10, color=MUTED, wraplength=430).pack(side="left", fill="x", expand=True)
+        self.control(ttk.Button, settings_row, text="儲存設定", command=self.save_network).pack(side="right")
+        self.control(ttk.Button, settings_row, text="重新偵測", command=self.scan).pack(side="right", padx=7)
+        self.network_note = self.text()
+        self.label(settings_row, variable=self.network_note, size=10, color=MUTED, wraplength=430).pack(side="left", fill="x", expand=True)
         conn_row = row(page, SURFACE)
-        self.reader_text = tk.StringVar(value="尚未觀測到取圖")
-        self.hook_text = tk.StringVar(value="正在檢查全域 Hooks…")
+        self.reader_text = self.text("尚未觀測到取圖")
+        self.hook_text = self.text("正在檢查全域 Hooks…")
         for column, (title, var) in enumerate((("Kobo 取圖", self.reader_text), ("工具全域 Hooks", self.hook_text))):
             conn_row.grid_columnconfigure(column, weight=1, uniform="info")
             tile = card(conn_row, pady=8)
             tile.grid(row=0, column=column, sticky="nsew", padx=(0, 6) if column == 0 else (6, 0))
-            label(tile, title, size=13, bold=True).pack(anchor="w")
-            label(tile, variable=var, color=MUTED, wraplength=300).pack(fill="x", pady=(4, 0))
+            self.label(tile, title, size=13, bold=True).pack(anchor="w")
+            self.label(tile, variable=var, color=MUTED, wraplength=300).pack(fill="x", pady=(4, 0))
 
         market_row = row(page, SURFACE)
-        self.market_live = {key: tk.StringVar(value="等候 Windows 服務") for key in MARKETS}
+        self.market_live = {key: self.text("等候 Windows 服務") for key in MARKETS}
         for index, (market, title) in enumerate(MARKETS.items()):
             market_row.grid_columnconfigure(index, weight=1, uniform="market")
             tile = card(market_row, pady=7)
             tile.grid(row=0, column=index, sticky="nsew", pady=(8, 0), padx=(0 if index == 0 else 5, 0 if index == 2 else 5))
-            label(tile, title, size=12, bold=True).pack(anchor="w")
-            label(tile, variable=self.market_live[market], size=10, color=MUTED, wraplength=215).pack(fill="x", pady=(5, 0))
+            self.label(tile, title, size=12, bold=True).pack(anchor="w")
+            self.label(tile, variable=self.market_live[market], size=10, color=MUTED, wraplength=215).pack(fill="x", pady=(5, 0))
 
         note = card(page, pady=8)
         note.pack(fill="both", expand=True, pady=(8, 0))
@@ -299,12 +387,12 @@ class Console:
         editor.grid_columnconfigure(1, weight=1)
         details = tk.Frame(editor, bg=WHITE)
         details.grid(row=0, column=0, sticky="nw", padx=(0, 12))
-        label(details, "桌上便條", size=12, bold=True).pack(anchor="w")
-        label(details, f"最多 {NOTE_LIMIT} 字 · 僅待機顯示", size=10, color=MUTED).pack(anchor="w")
+        self.label(details, "桌上便條", size=12, bold=True).pack(anchor="w")
+        self.label(details, f"最多 {NOTE_LIMIT} 字 · 僅待機顯示", size=10, color=MUTED).pack(anchor="w")
         actions = tk.Frame(editor, bg=WHITE)
         actions.grid(row=0, column=3, sticky="ne", padx=(10, 0))
-        ttk.Button(actions, text="儲存", command=self.save_note).pack(side="left", padx=(0, 5))
-        ttk.Button(actions, text="清除", command=lambda: self.save_note(clear=True)).pack(side="left")
+        self.control(ttk.Button, actions, text="儲存", command=self.save_note).pack(side="left", padx=(0, 5))
+        self.control(ttk.Button, actions, text="清除", command=lambda: self.save_note(clear=True)).pack(side="left")
         self.note_editor = tk.Text(editor, height=2, wrap="char", font=(FONT, 11), undo=True,
                                    bg=SURFACE, fg=INK, highlightbackground=LINE, highlightthickness=1, bd=0,
                                    padx=6, pady=3)
@@ -350,7 +438,7 @@ class Console:
         self.job("scan", discover_interfaces, found, failed=lambda _: self.network_note.set("無法偵測 Windows 私人網路。"))
 
     def show_interface(self):
-        local = self.mode.get() == "本機預覽模式"
+        local = self.mode_box.current() == 1
         self.interface_box.configure(state="disabled" if local else "readonly")
         if local:
             text = "僅此電腦可預覽。Kobo 連線請使用區網模式。"
@@ -361,7 +449,7 @@ class Console:
         self.network_note.set(text)
 
     def get_network(self):
-        local = self.mode.get() == "本機預覽模式"
+        local = self.mode_box.current() == 1
         interface = self.interfaces.get(self.interface.get())
         try:
             port = int(self.port.get())
@@ -406,7 +494,7 @@ class Console:
             self.state = state
             self.feedback.set("Windows 服務已啟動。")
             self.update_service_buttons()
-        self.job("service", work, finished, message="正在" + ("重啟" if restarting else "啟動") + " Windows 服務…")
+        self.job("service", work, finished, message="正在重啟 Windows 服務…" if restarting else "正在啟動 Windows 服務…")
         self.update_service_buttons()
 
     def start(self):
@@ -487,20 +575,22 @@ class Console:
             self.feedback.set("請先啟動 Windows 服務。舊版服務請使用原啟動視窗的預覽網址。")
 
     def build_list(self, page):
-        label(page, "boboView 自選清單", size=17, bold=True, bg=SURFACE).pack(anchor="w")
-        label(page, "由左至右、由上至下對應 Kobo 的六個卡位。", color=MUTED, bg=SURFACE).pack(anchor="w", pady=(2, 11))
+        self.label(page, "boboView 自選清單", size=17, bold=True, bg=SURFACE).pack(anchor="w")
+        self.label(page, "由左至右、由上至下對應 Kobo 的六個卡位。", color=MUTED, bg=SURFACE).pack(anchor="w", pady=(2, 11))
         edit = card(page)
         edit.pack(fill="x", pady=(0, 10))
         form = row(edit)
-        self.list_market = tk.StringVar(value=MARKETS["TW"])
         self.symbol = tk.StringVar()
-        ttk.Combobox(form, textvariable=self.list_market, values=list(MARKET_IDS), state="readonly", width=13).pack(side="left", padx=(0, 6))
-        label(form, "代號或交易對", size=10, color=MUTED).pack(side="left", padx=(0, 5))
+        self.market_box = ttk.Combobox(form, values=[self.word(item) for item in MARKETS.values()],
+                                       state="readonly", width=13)
+        self.market_box.current(0)
+        self.market_box.pack(side="left", padx=(0, 6))
+        self.label(form, "代號或交易對", size=10, color=MUTED).pack(side="left", padx=(0, 5))
         symbol = ttk.Entry(form, textvariable=self.symbol, width=15)
         symbol.pack(side="left", padx=(0, 6), fill="x", expand=True)
         symbol.bind("<Return>", lambda _: self.edit_list("add"))
         for text, action in (("新增", "add"), ("替換所選", "replace"), ("移除所選", "remove")):
-            ttk.Button(form, text=text, command=lambda op=action: self.edit_list(op)).pack(side="left", padx=(0, 5))
+            self.control(ttk.Button, form, text=text, command=lambda op=action: self.edit_list(op)).pack(side="left", padx=(0, 5))
         grid = row(page, SURFACE)
         self.tiles = []
         for index in range(6):
@@ -512,28 +602,31 @@ class Console:
             tile.grid(row=line, column=column, sticky="nsew", padx=(0, 5) if column == 0 else (5, 0), pady=(0, 7))
             self.tiles.append(tile)
         tools = row(page, SURFACE)
-        ttk.Button(tools, text="上移", command=lambda: self.edit_list("up")).pack(side="left", padx=(0, 6))
-        ttk.Button(tools, text="下移", command=lambda: self.edit_list("down")).pack(side="left", padx=(0, 6))
+        self.control(ttk.Button, tools, text="上移", command=lambda: self.edit_list("up")).pack(side="left", padx=(0, 6))
+        self.control(ttk.Button, tools, text="下移", command=lambda: self.edit_list("down")).pack(side="left", padx=(0, 6))
         self.count = tk.StringVar()
-        label(tools, variable=self.count, bg=SURFACE, color=MUTED).pack(side="left", padx=(4, 8))
-        self.list_save = ttk.Button(tools, text="儲存清單", style="Primary.TButton", command=self.save_list)
+        self.label(tools, variable=self.count, bg=SURFACE, color=MUTED).pack(side="left", padx=(4, 8))
+        self.list_save = self.control(ttk.Button, tools, text="儲存清單", style="Primary.TButton", command=self.save_list)
         self.list_save.pack(side="right")
-        ttk.Button(tools, text="重新載入已儲存清單", command=self.reload_list).pack(side="right", padx=7)
+        self.control(ttk.Button, tools, text="重新載入已儲存清單", command=self.reload_list).pack(side="right", padx=7)
         self.render_list()
 
     def select_item(self, index):
         self.selected = index
         if index < len(self.items):
             item = self.items[index]
-            self.list_market.set(MARKETS[item["market"]])
+            self.market_box.current(MARKET_IDS.index(item["market"]))
             self.symbol.set(item["symbol"])
         self.render_list()
 
     def render_list(self):
         for index, tile in enumerate(self.tiles):
             item = self.items[index] if index < len(self.items) else None
-            caption = (f"{item['symbol']}\n{item.get('name') or MARKETS[item['market']]} · {MARKETS[item['market']]}"
-                       if item else "未設定")
+            if item:
+                market = self.word(MARKETS[item["market"]])
+                caption = f"{item['symbol']}\n{item.get('name') or market} · {market}"
+            else:
+                caption = self.word("未設定")
             selected = index == self.selected
             tile.configure(text=caption, fg=ACCENT if selected else INK if item else MUTED,
                            bg=TINT if selected else WHITE, activebackground=TINT, wraplength=330,
@@ -557,7 +650,7 @@ class Console:
             return
         items, slot = self.items.copy(), self.selected
         if action in {"add", "replace"}:
-            item = {"market": MARKET_IDS[self.list_market.get()], "symbol": self.symbol.get().strip().upper()}
+            item = {"market": MARKET_IDS[self.market_box.current()], "symbol": self.symbol.get().strip().upper()}
             if action == "add":
                 slot = len(items)
                 items.append(item)
@@ -616,13 +709,13 @@ class Console:
         self.render_list()
 
     def build_sources(self, page):
-        label(page, "行情來源與金鑰", size=17, bold=True, bg=SURFACE).pack(anchor="w")
+        self.label(page, "行情來源與金鑰", size=17, bold=True, bg=SURFACE).pack(anchor="w")
         top = row(page, SURFACE)
-        self.applied = tk.StringVar()
-        label(top, variable=self.applied, size=10, color=MUTED, bg=SURFACE).pack(side="left", fill="x", expand=True)
-        self.apply_button = ttk.Button(top, text="套用並重啟", style="Primary.TButton", command=self.restart)
+        self.applied = self.text()
+        self.label(top, variable=self.applied, size=10, color=MUTED, bg=SURFACE).pack(side="left", fill="x", expand=True)
+        self.apply_button = self.control(ttk.Button, top, text="套用並重啟", style="Primary.TButton", command=self.restart)
         self.apply_button.pack(side="right")
-        self.credential_text = {market: tk.StringVar() for market in MARKETS}
+        self.credential_text = {market: self.text() for market in MARKETS}
         for market, heading, detail in (
             ("TW", "富果 · 台股", "TWSE／TPEx 官方收盤備援"),
             ("US", "Alpaca · 美股／ETF", "IEX · Key ID 與 Secret Key"),
@@ -631,15 +724,15 @@ class Console:
             panel = card(page)
             panel.pack(fill="x", pady=(8, 0))
             main = row(panel)
-            label(main, heading, size=12, bold=True).pack(side="left")
-            label(main, variable=self.credential_text[market], color=ACCENT, size=10).pack(side="right")
-            label(panel, detail, color=MUTED, size=10).pack(anchor="w", pady=(1, 4))
+            self.label(main, heading, size=12, bold=True).pack(side="left")
+            self.label(main, variable=self.credential_text[market], color=ACCENT, size=10).pack(side="right")
+            self.label(panel, detail, color=MUTED, size=10).pack(anchor="w", pady=(1, 4))
             line = row(panel)
             if market != "KRAKEN":
-                ttk.Button(line, text="設定／更換", command=lambda m=market: self.edit_credentials(m)).pack(side="left", padx=(0, 6))
-                ttk.Button(line, text="清除", command=lambda m=market: self.clear_credentials(m)).pack(side="left", padx=(0, 6))
-            ttk.Button(line, text="測試連線", command=lambda m=market: self.test_source(m)).pack(side="left")
-            label(line, variable=self.source_results[market], color=MUTED, size=10,
+                self.control(ttk.Button, line, text="設定／更換", command=lambda m=market: self.edit_credentials(m)).pack(side="left", padx=(0, 6))
+                self.control(ttk.Button, line, text="清除", command=lambda m=market: self.clear_credentials(m)).pack(side="left", padx=(0, 6))
+            self.control(ttk.Button, line, text="測試連線", command=lambda m=market: self.test_source(m)).pack(side="left")
+            self.label(line, variable=self.source_results[market], color=MUTED, size=10,
                   wraplength=445).pack(side="left", padx=10, fill="x", expand=True)
         self.credential_text["KRAKEN"].set("免金鑰")
 
@@ -684,25 +777,25 @@ class Console:
             self.feedback.set(str(error))
             return
         window = tk.Toplevel(self.root, bg=WHITE)
-        window.title("富果行情設定" if market == "TW" else "Alpaca 行情設定")
+        window.title(self.word("富果行情設定" if market == "TW" else "Alpaca 行情設定"))
         window.transient(self.root)
         window.resizable(False, False)
         panel = tk.Frame(window, bg=WHITE, padx=23, pady=18)
         panel.pack(fill="both", expand=True)
         caption = "API 金鑰" if market == "TW" else "Key ID"
-        label(panel, caption, bold=True).pack(anchor="w")
+        self.label(panel, caption, bold=True).pack(anchor="w")
         first = ttk.Entry(panel, show="•", width=45)
         first.pack(fill="x", pady=(4, 9))
         delayed = tk.BooleanVar(value=tw[1])
         if market == "TW":
-            ttk.Checkbutton(panel, text="使用延遲行情", variable=delayed).pack(anchor="w")
-            label(panel, "金鑰留空可保留目前的金鑰，只調整延遲設定。", color=MUTED, size=10).pack(anchor="w", pady=8)
+            self.control(ttk.Checkbutton, panel, text="使用延遲行情", variable=delayed).pack(anchor="w")
+            self.label(panel, "金鑰留空可保留目前的金鑰，只調整延遲設定。", color=MUTED, size=10).pack(anchor="w", pady=8)
         else:
-            label(panel, "Secret Key", bold=True).pack(anchor="w")
+            self.label(panel, "Secret Key", bold=True).pack(anchor="w")
             secret = ttk.Entry(panel, show="•", width=45)
             secret.pack(fill="x", pady=(4, 9))
             if all(us):
-                label(panel, "更換時請同時輸入新的 Key ID 與 Secret Key。", color=MUTED, size=10).pack(anchor="w", pady=(0, 8))
+                self.label(panel, "更換時請同時輸入新的 Key ID 與 Secret Key。", color=MUTED, size=10).pack(anchor="w", pady=(0, 8))
 
         def save():
             value = first.get().strip()
@@ -711,25 +804,25 @@ class Console:
             else:
                 keys = [value, secret.get().strip()]
                 if not all(keys):
-                    messagebox.showerror("無法儲存", "請同時輸入 Key ID 與 Secret Key。", parent=window)
+                    self.show_error("無法儲存", "請同時輸入 Key ID 與 Secret Key。", parent=window)
                     return
             try:
                 self.credentials.update(market, keys)
             except (OSError, ValueError) as error:
-                messagebox.showerror("無法儲存", str(error) if isinstance(error, ValueError)
+                self.show_error("無法儲存", str(error) if isinstance(error, ValueError)
                                      else "Windows 無法儲存受保護的行情設定。", parent=window)
                 return
             window.destroy()
             self.credential_changed(market, "行情設定已儲存。")
 
-        buttons(panel, ("儲存", save), ("取消", window.destroy)).pack(pady=(4, 0))
+        self.buttons(panel, ("儲存", save), ("取消", window.destroy)).pack(pady=(4, 0))
         window.bind("<Escape>", lambda _: window.destroy())
         window.grab_set()
         first.focus_set()
 
     def clear_credentials(self, market):
         caption = "富果" if market == "TW" else "Alpaca"
-        if not messagebox.askyesno("清除行情金鑰", f"要清除 {caption} 金鑰並停用舊環境變數備援嗎？", parent=self.root):
+        if not self.ask_yes_no("清除行情金鑰", f"要清除 {caption} 金鑰並停用舊環境變數備援嗎？", parent=self.root):
             return
         try:
             self.credentials.update(market, ["", False] if market == "TW" else ["", ""])
@@ -763,33 +856,33 @@ class Console:
         self.job(task, work, show, failed=result.set)
 
     def build_links(self, page):
-        label(page, "Kobo 與工具", size=17, bold=True, bg=SURFACE).pack(anchor="w")
+        self.label(page, "Kobo 與工具", size=17, bold=True, bg=SURFACE).pack(anchor="w")
         pair = card(page)
         pair.pack(fill="x", pady=(12, 9))
-        label(pair, "Kobo 配對", size=13, bold=True).pack(anchor="w")
-        self.link_network, self.link_pairing = tk.StringVar(), tk.StringVar()
-        label(pair, variable=self.link_network, color=MUTED).pack(fill="x", pady=(4, 0))
-        label(pair, variable=self.link_pairing, color=MUTED, wraplength=720).pack(fill="x", pady=(3, 9))
-        line = buttons(pair, ("複製配對網址", self.copy_pairing), ("開啟本機預覽", self.preview),
+        self.label(pair, "Kobo 配對", size=13, bold=True).pack(anchor="w")
+        self.link_network, self.link_pairing = self.text(), self.text()
+        self.label(pair, variable=self.link_network, color=MUTED).pack(fill="x", pady=(4, 0))
+        self.label(pair, variable=self.link_pairing, color=MUTED, wraplength=720).pack(fill="x", pady=(3, 9))
+        line = self.buttons(pair, ("複製配對網址", self.copy_pairing), ("開啟本機預覽", self.preview),
                        ("USB 安裝／重新配對", self.select_kobo))
         self.copy_button = line.winfo_children()[0]
         self.copy_button.configure(state="disabled")
 
         hook = card(page)
         hook.pack(fill="x")
-        label(hook, "全域 Hooks", size=13, bold=True).pack(anchor="w")
+        self.label(hook, "全域 Hooks", size=13, bold=True).pack(anchor="w")
         self.link_hook_text = {}
         for agent, name in AGENT_NAMES.items():
             ttk.Separator(hook).pack(fill="x", pady=(7, 4))
             line = row(hook)
-            label(line, name, bold=True).pack(side="left")
-            ttk.Button(line, text="發送測試事件", command=lambda key=agent: self.test_hooks(key)).pack(side="right")
-            ttk.Button(line, text="安裝／修復 Hooks", command=lambda key=agent: self.repair_hooks(key)).pack(
+            self.label(line, name, bold=True).pack(side="left")
+            self.control(ttk.Button, line, text="發送測試事件", command=lambda key=agent: self.test_hooks(key)).pack(side="right")
+            self.control(ttk.Button, line, text="安裝／修復 Hooks", command=lambda key=agent: self.repair_hooks(key)).pack(
                 side="right", padx=(0, 6))
-            self.link_hook_text[agent] = tk.StringVar(value="正在檢查…")
+            self.link_hook_text[agent] = self.text("正在檢查…")
             details = row(hook)
-            label(details, variable=self.link_hook_text[agent], color=MUTED, size=10).pack(side="left")
-            label(details, variable=self.hook_result[agent], color=MUTED, size=10, wraplength=310).pack(side="right")
+            self.label(details, variable=self.link_hook_text[agent], color=MUTED, size=10).pack(side="left")
+            self.label(details, variable=self.hook_result[agent], color=MUTED, size=10, wraplength=310).pack(side="right")
 
     def refresh_links(self, state, known, age):
         url = self.url
@@ -809,7 +902,7 @@ class Console:
             self.link_network.set(f"本機預覽 · 127.0.0.1 · 連接埠 {state['port']}")
             self.link_pairing.set("請切到區網模式並啟動服務，以取得 Kobo 配對網址。")
         else:
-            selected = self.interfaces.get(self.interface.get()) if self.mode.get() == "區網模式" else None
+            selected = self.interfaces.get(self.interface.get()) if self.mode_box.current() == 0 else None
             address = f"{selected.ip} · " if selected else ""
             self.link_network.set(f"{address}連接埠 {state['port']} · 目前無區網配對網址")
             self.link_pairing.set("啟動區網服務後可複製網址，或透過 USB 安裝。")
@@ -830,13 +923,13 @@ class Console:
             self.feedback.set("找不到相容的 Kobo Libra H2O。請接上 USB，在 Kobo 上點「連接」，再試一次。")
             return
         window = tk.Toplevel(self.root, bg=WHITE)
-        window.title("確認 Kobo 目標")
+        window.title(self.word("確認 Kobo 目標"))
         window.transient(self.root)
         window.resizable(False, False)
         panel = tk.Frame(window, bg=WHITE, padx=22, pady=17)
         panel.pack(fill="both", expand=True)
-        label(panel, "選擇要寫入的 Kobo Libra H2O", bold=True).pack(anchor="w")
-        descriptions = [f"{drive} · 韌體 {revision}" for drive, _, revision in devices]
+        self.label(panel, "選擇要寫入的 Kobo Libra H2O", bold=True).pack(anchor="w")
+        descriptions = [f"{drive} · {self.word('韌體')} {revision}" for drive, _, revision in devices]
         target = ttk.Combobox(panel, state="readonly", values=descriptions, width=38)
         target.pack(fill="x", pady=7)
         if len(devices) == 1:
@@ -844,21 +937,21 @@ class Console:
         pair_url = self.url
         note = ("將安裝並套用目前的 Windows 區網配對。"
                 if pair_url else "目前沒有區網服務，將安裝並保留 Kobo 現有配對。")
-        label(panel, note, color=MUTED).pack(anchor="w", pady=(0, 9))
+        self.label(panel, note, color=MUTED).pack(anchor="w", pady=(0, 9))
 
         def confirm():
             index = target.current()
             if index < 0:
                 return
             selected = devices[index]
-            if not messagebox.askyesno("確認寫入 Kobo", f"要更新 {selected[0]} 上的 boboCoding 嗎？", parent=window):
+            if not self.ask_yes_no("確認寫入 Kobo", f"要更新 {selected[0]} 上的 boboCoding 嗎？", parent=window):
                 return
             window.destroy()
             self.job("usb-write", lambda: write_pairing(self.directory, selected, pair_url),
                      lambda result: self.feedback.set(f"已寫入 {result[0]}。請安全退出 USB 並重開 Kobo。"),
                      message="正在寫入 Kobo，請保持 USB 連接…")
 
-        buttons(panel, ("確認安裝", confirm), ("取消", window.destroy))
+        self.buttons(panel, ("確認安裝", confirm), ("取消", window.destroy))
         window.grab_set()
 
     def repair_hooks(self, agent):
@@ -924,7 +1017,7 @@ class Console:
             return
         if self.service.process is not None or "service" in self.pending:
             self.show()
-            if not messagebox.askyesno("結束控制台", "結束控制台會同時停止由控制台啟動的 Windows 服務。要繼續嗎？", parent=self.root):
+            if not self.ask_yes_no("結束控制台", "結束控制台會同時停止由控制台啟動的 Windows 服務。要繼續嗎？", parent=self.root):
                 return
         self.closing = True
 

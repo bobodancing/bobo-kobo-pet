@@ -31,6 +31,8 @@ Kobo 與電腦應在可互通的私人網路。若電腦預覽正常但 Kobo 連
 
 Windows 的 IP 或連接埠改變時需要更新 Kobo 配對。改埠後也請在控制台修復使用中的 Hooks。
 
+要使用雙語介面，先更新並重新啟動 Windows 控制台與服務，再透過 USB 安裝新版原生程式與素材。既有裝置可執行 `install-kobo.cmd` 並輸入 `0` 以沿用配對。完成首次升級後，可在控制台「總覽」的 **Language / 語言** 選擇語言並儲存。控制台立即更新，瀏覽器重新整理後更新，原生版在下次連線開啟時套用。原生版離線開啟會沿用上次成功套用的語言。正在跑的番茄鐘會照常運作。
+
 若原生頁面無法開啟，可先用瀏覽器試用。回報時可附 Kobo 磁碟內 `.adds/kobo-desk-pet/fullscreen.log` 的相關錯誤行，先清理私人網址和配對資訊。
 
 若要移除 boboCoding，可在 Kobo 接上 USB 後，移除 `.adds/nm/kobo-desk-pet` 選單設定、`.adds/nm/.bobocoding-mouse.png` 與 `.adds/kobo-desk-pet/` 目錄。安全退出並重啟 Kobo，原先安裝的 NickelMenu 可繼續使用。

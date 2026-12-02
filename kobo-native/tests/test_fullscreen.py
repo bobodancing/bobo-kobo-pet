@@ -19,6 +19,7 @@ RUNNER = r"""
 import fs from "node:fs";
 const bytes = fs.readFileSync(process.env.KOBO_SIM_WASM);
 const cache = new Map();
+let english = false;
 const {instance} = await WebAssembly.instantiate(bytes, {env: {
     failure(code) {
         if (code >= 1000000000) {
@@ -46,7 +47,9 @@ const {instance} = await WebAssembly.instantiate(bytes, {env: {
         const memory = new Uint8Array(instance.exports.memory.buffer);
         const variant = Buffer.from(memory.subarray(name, memory.indexOf(0, name))).toString();
         const prefix = pet < 0 ? "" : pet ? "striped-mouse-" : "rice-mouse-";
-        const path = "kobo-native/fullscreen/" + prefix + variant + ".pbm";
+        const needsEnglish = pet === 1 && /^(idle|working|waiting_approval|done|offline)$/.test(variant) ||
+            pet < 0 && /^(room-ui|room-bobo-(?:ready|approach|opening|study|closing|closed|stretch|rest)|boboview-(?:demo|empty|offline))$/.test(variant);
+        const path = "kobo-native/fullscreen/" + prefix + variant + (english && needsEnglish ? "-en" : "") + ".pbm";
         if (!cache.has(path)) {
             const data = fs.readFileSync(path);
             const roomMotion = /^room-bobo-(finish|break)$/.test(variant);
@@ -63,8 +66,10 @@ const {instance} = await WebAssembly.instantiate(bytes, {env: {
         return 0;
     }
 }});
-for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8]) for (const rotation of [0, 2]) {
-    instance.exports.test(demo, rotation);
+for (const locale of ["zh-TW", "en"]) for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8]) for (const rotation of [0, 2]) {
+    if (locale === "en" && demo === 2) continue; // Rice is hidden from the current app.
+    english = locale === "en";
+    instance.exports.test(demo, rotation, english);
     console.log("Passed", demo === 8 ? "Desk note toggle, reply position and state changes" :
                           demo === 7 ? "Inline reply gestures, local refresh and stale responses" :
                           demo === 6 ? "Bobo startup, direct timer shortcut and return" :
@@ -73,7 +78,7 @@ for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8]) for (const rotation of [0, 2]) {
                           demo === 3 ? "boboView footer walk, card refresh, LAN loss and return" :
                           demo === 2 ? "Retained Rice work animation" :
                           demo ? "offline demo" : "focus room, live Codex and reconnection",
-                "rotation", rotation);
+                locale, "rotation", rotation);
 }
 """
 

@@ -47,6 +47,10 @@ static int strcmp(const char *a,const char *b) {
     while (*a && *a==*b) {++a;++b;}
     return (uint8_t)*a-(uint8_t)*b;
 }
+static int strncmp(const char *a,const char *b,size_t limit) {
+    while (limit && *a && *a==*b) {++a;++b;--limit;}
+    return limit?(uint8_t)*a-(uint8_t)*b:0;
+}
 static int64_t clock_now;
 static int64_t milliseconds(void) {return clock_now;}
 #include "types.inc"
@@ -59,6 +63,7 @@ struct screen {
 static uint32_t pixels[SCREEN_H][SCREEN_W];
 static uint8_t atlas_copy[FRAME_BYTES], room_tiles[FRAME_BYTES], base_bits[FRAME_BYTES];
 static uint8_t expected[FRAME_BYTES];
+static int english_assets;
 enum { FULL=1, DIGITS=2, PROGRESS=4, SCENE=8, WAIT=16, STATUS=32, ACTIONS=64, DESK=128 };
 static int regions, last_scene, last_pet, reaches, presses, motion_refreshes;
 static int market_headers, market_cards[6], market_footers, market_walk_refreshes, market_calls, market_test;
@@ -119,9 +124,18 @@ static int local_frame(const char *directory,int pet,const char *state,uint8_t *
     }
     return asset(pet,state,bits);
 }
+static int has_english_asset(const char *name);
 static int read_pbm(const char *directory,const char *name,uint8_t *bits)
 {
     (void)directory;
+    if (english_assets && has_english_asset(name)) {
+        char localized[64];
+        size_t length=strlen(name);
+        CHECK(length+4<=sizeof localized);
+        memcpy(localized,name,length);
+        memcpy(localized+length,"-en",4);
+        return asset(-1,localized,bits);
+    }
     return asset(-1,name,bits);
 }
 static int read_room_motion(const char *directory,const char *name,uint8_t *bits)
@@ -749,8 +763,9 @@ static void test_time(void)
     CHECK(toolbar_control(ROOM,&timer,END_TIMER,2200001)==ROOM);
     CHECK(timer.stage==TIMER_OFF);
 }
-EXPORT(test) int test(int demo,int rotate)
+EXPORT(test) int test(int demo,int rotate,int english)
 {
+    english_assets=english;
     test_time();
     clock_now=demo==5?1200:1000;
     rotation=rotate;

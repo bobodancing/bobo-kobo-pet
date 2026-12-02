@@ -24,6 +24,7 @@ from .account import AccountPoller, ThreadNamePoller
 from .agents import WaitingProject
 from .boboview import SETTINGS as MARKET_SETTINGS, QuoteError, Watchlist, WatchlistConflict
 from .kobo_ui import BUILTIN, kobo_asset, kobo_status
+from .i18n import LANGUAGES, ZH, language_code
 from .kobo_fullscreen import PETS as FULLSCREEN_PETS, frame_pbm, reply_layout
 from .model import InvalidEvent, StateStore
 from .peering import FederatedStore, PEER_PATH, PeerPoller, load_peer_key, peer_payload
@@ -320,7 +321,11 @@ def make_handler(
     watchlist: Optional[Watchlist] = None,
     windows_status: Optional[dict] = None,
     desk_note: Optional[Callable[[], str]] = None,
+    language_preference: Optional[Callable[[], str]] = None,
 ):
+    def language():
+        return language_code(language_preference()) if language_preference is not None else ZH
+
     panel_prefix = "/panel/%s/" % panel_token
     panel_prefix_bytes = panel_prefix.encode("utf-8")
     server_instance = instance_id or uuid.uuid4().hex[:12]
@@ -530,15 +535,25 @@ def make_handler(
                 return
             if suffix.startswith("kobo/"):
                 asset_name = suffix[len("kobo/") :]
+                query = parse_qs(parsed.query)
+                requested = query.get("lang", [""])[0]
+                if asset_name == "language.txt":
+                    self._send(HTTPStatus.OK, (language() + "\n").encode("ascii"), "text/plain")
+                    return
+                # Legacy native clients only carry the Chinese offline artwork.
+                locale = ZH
+                if asset_name in {"status.json", "frame.pbm", "boboview.pbm"} and requested in LANGUAGES:
+                    locale = requested
+                elif asset_name in {"", "status.json"}:
+                    locale = language()
                 if asset_name == "boboview.pbm" and watchlist is not None:
-                    tag, body = watchlist.snapshot()
+                    tag, body = watchlist.snapshot(locale)
                     current = self.headers.get("If-None-Match") == tag
                     self._send(HTTPStatus.NOT_MODIFIED if current else HTTPStatus.OK,
                                b"" if current else body, "image/x-portable-bitmap", {"ETag": tag})
                     self._observe_kobo_image()
                     return
                 if asset_name in {"status.json", "frame.pbm"}:
-                    query = parse_qs(parsed.query)
                     pet_id = query.get("pet", [BUILTIN])[0]
                     inline_version = query.get("inline")
                     inline = asset_name == "frame.pbm" and inline_version in (["1"], ["2"])
@@ -556,6 +571,7 @@ def make_handler(
                         inline_reply=inline,
                         desk_note=desk_note if inline and not compact else None,
                         note_toggle=note_toggle,
+                        language=locale,
                     )
                     if asset_name == "status.json":
                         self._send(HTTPStatus.OK, payload, "application/json; charset=utf-8")
@@ -594,7 +610,7 @@ def make_handler(
                                    frame, "image/x-portable-bitmap", headers)
                         self._observe_kobo_image()
                     return
-                asset = kobo_asset(asset_name)
+                asset = kobo_asset(asset_name, locale)
                 if asset is None:
                     self._not_found()
                 else:
@@ -916,6 +932,7 @@ def build_server(
     watchlist: Optional[Watchlist] = None,
     windows_status: Optional[dict] = None,
     desk_note: Optional[Callable[[], str]] = None,
+    language_preference: Optional[Callable[[], str]] = None,
 ) -> ThreadingHTTPServer:
     server = PanelHTTPServer(
         (host, port),
@@ -931,6 +948,7 @@ def build_server(
             watchlist=watchlist,
             windows_status=windows_status,
             desk_note=desk_note,
+            language_preference=language_preference,
         ),
     )
     server.daemon_threads = True
@@ -962,6 +980,7 @@ def main(
     watchlist: Optional[Watchlist] = None,
     windows_status: Optional[dict] = None,
     desk_note: Optional[Callable[[], str]] = None,
+    language_preference: Optional[Callable[[], str]] = None,
 ) -> int:
     parser = argparse.ArgumentParser(description="Run the Kindle Codex Panel service")
     parser.add_argument("--host", default="127.0.0.1", help="listen address; use 0.0.0.0 for trusted LAN")
@@ -1063,6 +1082,7 @@ def main(
         watchlist=watchlist,
         windows_status=windows_status,
         desk_note=desk_note,
+        language_preference=language_preference,
     )
     poller = None
     responder = None

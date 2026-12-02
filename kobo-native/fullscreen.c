@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 int open_boboview_frame(const char *etag, char *request, size_t capacity);
+int kobo_english(void);
 int open_desk_frame(int pet, const char *id, int page, int show_note,
                     const char *etag, char *request, size_t capacity);
 
@@ -418,6 +419,22 @@ static void copy_tile(uint8_t *target, const uint8_t *atlas, int x, int y,
                atlas + (src_y + row) * (WIDTH / 8) + src_x / 8, width / 8);
 }
 
+static int has_english_asset(const char *name)
+{
+    static const char *desk_text[] = {
+        "striped-mouse-idle", "striped-mouse-working", "striped-mouse-waiting_approval",
+        "striped-mouse-done", "striped-mouse-offline"
+    };
+    if (strcmp(name, "room-ui") == 0 || strncmp(name, "room-bobo-", 10) == 0 ||
+        strncmp(name, "boboview-", 9) == 0)
+        return strcmp(name, "room-bobo-finish") != 0 && strcmp(name, "room-bobo-break") != 0 &&
+               strcmp(name, "boboview-walk") != 0;
+    for (size_t i = 0; i < sizeof desk_text / sizeof *desk_text; ++i)
+        if (strcmp(name, desk_text[i]) == 0)
+            return 1;
+    return 0;
+}
+
 static int read_pbm(const char *directory, const char *name, uint8_t *bits);
 static int read_room_motion(const char *directory, const char *name, uint8_t *bits);
 static int read_market_walk(const char *directory, uint8_t *bits);
@@ -804,6 +821,11 @@ static int read_bitmap_asset(const char *directory, const char *name, uint8_t *b
 
 static int read_pbm(const char *directory, const char *name, uint8_t *bits)
 {
+    if (kobo_english() && has_english_asset(name)) {
+        char english[64];
+        snprintf(english, sizeof english, "%s-en", name);
+        return read_bitmap_asset(directory, english, bits, pbm_header, FRAME_BYTES);
+    }
     return read_bitmap_asset(directory, name, bits, pbm_header, FRAME_BYTES);
 }
 

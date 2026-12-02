@@ -16,7 +16,7 @@ from kindle_codex_panel.antigravity import AntigravityQuestions
 from kindle_codex_panel.boboview import QuoteError, Watchlist
 from kindle_codex_panel.server import _generate_token, _trusted_reader_networks
 from kindle_codex_panel.server import main as serve
-from kindle_codex_panel.windows_settings import Credentials, DeskNote, atomic_write, settings_directory
+from kindle_codex_panel.windows_settings import Credentials, DeskNote, LanguagePreference, atomic_write, settings_directory
 
 
 PAIRING_FILE = Path(__file__).resolve().with_name("kobo-pairing-url.txt")
@@ -175,7 +175,7 @@ def start_panel(options, host, port, token, announce):
 
     try:
         return serve(options, on_ready=ready, waiting_project=awaiting_answer,
-                     desk_note=DeskNote(directory).read,
+                     desk_note=DeskNote(directory).read, language_preference=LanguagePreference(directory).read,
                      watchlist=watchlist, windows_status={
                          "mode": "local" if str(host) == "127.0.0.1" else "lan",
                          "address": str(host), "settings_revision": credential_revision,

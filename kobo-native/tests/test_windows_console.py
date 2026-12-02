@@ -26,7 +26,7 @@ from kindle_codex_panel.model import HOOK_EVENTS
 from kindle_codex_panel.server import build_server
 from kindle_codex_panel.windows_integrations import last_pairing, pairing_url, write_pairing
 from kindle_codex_panel.windows_service import Service, probe
-from kindle_codex_panel.windows_settings import Credentials, DeskNote, NetworkSettings, NOTE_LIMIT
+from kindle_codex_panel.windows_settings import Credentials, DeskNote, LanguagePreference, NetworkSettings, NOTE_LIMIT
 
 
 class Fixtures:
@@ -304,6 +304,14 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(request("frame.pbm?pet=striped-mouse&inline=1", compact[1]["ETag"])[0], 304)
         self.assertEqual(request("status.json")[2], ordinary[2])
         self.assertNotIn("desk_note", json.loads(request("status.json?inline=2")[2]))
+        preference = LanguagePreference(owner.directory)
+        preference.save("en")
+        self.assertEqual(request("language.txt")[2], b"en\n")
+        self.assertEqual(request(native, note_headers["ETag"])[0], 304)
+        self.assertNotEqual(request(native + "&lang=en")[2], with_note)
+        self.assertEqual(probe(port)["pid"], service["pid"])
+        preference.save("zh-TW")
+        self.assertEqual(request("language.txt")[2], b"zh-TW\n")
         old_frame = Image.open(BytesIO(baseline)).convert("L")
         note_frame = Image.open(BytesIO(with_note)).convert("L")
         self.assertIsNone(ImageChops.difference(

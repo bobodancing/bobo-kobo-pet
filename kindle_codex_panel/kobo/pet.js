@@ -20,7 +20,8 @@
   var poseState;
   var poseTimer;
   var lastRender;
-  var latestReport = demo ? null : load("report");
+  var language = document.documentElement.getAttribute("data-language");
+  var latestReport;
   var lastCelebrated = demo ? null : load("completion");
   var lastContact = +new Date();
 
@@ -61,7 +62,7 @@
       finish(data);
     };
     try {
-      xhr.open("GET", path + "?t=" + (+new Date()), true);
+      xhr.open("GET", path + (path.indexOf("?") < 0 ? "?" : "&") + "t=" + (+new Date()), true);
       xhr.send(null);
       if (!finished) {
         timeout = setTimeout(function () {
@@ -72,6 +73,10 @@
     } catch (error) {
       finish(null);
     }
+  }
+
+  function tr(text) {
+    return language === "en" && window.BOBO_EN && window.BOBO_EN[text] || text;
   }
 
   function setText(id, value) {
@@ -116,7 +121,7 @@
     if (!demo && status === "done" && data.message && data.completion) {
       if (!latestReport || data.completion !== latestReport.completion) {
         latestReport = data;
-        save("report", data);
+        save("report." + language, data);
       }
     }
     var report = status === "idle" && latestReport ? latestReport : data;
@@ -131,12 +136,12 @@
     }
     var key = JSON.stringify([status, data.stale, report]);
     if (key !== lastRender) {
-      setText("state", states[status][0]);
-      setText("freshness", data.stale ? "進度待更新" : "");
-      setText("headline", report.title || states[status][1]);
+      setText("state", tr(states[status][0]));
+      setText("freshness", data.stale ? tr("進度待更新") : "");
+      setText("headline", report.title || tr(states[status][1]));
       setText("message", report === data ? (report.reply_preview || report.message || "") :
-        ("上次回報  " + (report.message || "")));
-      setText("step", steps.length ? "進度 " + done + " / " + steps.length +
+        (tr("上次回報") + "  " + (report.message || "")));
+      setText("step", steps.length ? tr("進度") + " " + done + " / " + steps.length +
         (step ? "　" + step : "") : "");
       setText("project", report.project || "");
       setText("updated", report.updated || "");
@@ -159,8 +164,8 @@
     if (!Object.prototype.hasOwnProperty.call(packs, id)) { return; }
     activePack = packs[id];
     picker.value = id;
-    sprite.alt = activePack.name;
-    setText("pet-name", activePack.name);
+    sprite.alt = tr(activePack.name);
+    setText("pet-name", sprite.alt);
     save("pet", id);
     show(current, true);
   }
@@ -168,7 +173,7 @@
   function catalog() {
     getJson("catalog.json", function (list) {
       if (!Array.isArray(list) || !list.length) {
-        setText("pet-name", "找不到寵物素材");
+        setText("pet-name", tr("找不到寵物素材"));
         setTimeout(catalog, 15000);
         return;
       }
@@ -177,7 +182,7 @@
         packs[pet.id] = pet;
         var option = document.createElement("option");
         option.value = pet.id;
-        option.textContent = pet.name;
+        option.textContent = tr(pet.name);
         picker.appendChild(option);
       }
       var preferred = load("pet");
@@ -190,7 +195,7 @@
   }
 
   function poll() {
-    getJson("status.json", function (data) {
+    getJson("status.json?lang=" + language, function (data) {
       if (data && data.status) {
         lastContact = +new Date();
         show(data, false);
@@ -203,23 +208,23 @@
 
   function example(status) {
     var payload = {status: status, project: "Range Strat"};
-    var steps = [{label: "檢查行情資料", state: "done"},
-      {label: "樣本外回測", state: "pending"}, {label: "輸出驗收報告", state: "pending"}];
+    var steps = [{label: tr("檢查行情資料"), state: "done"},
+      {label: tr("樣本外回測"), state: "pending"}, {label: tr("輸出驗收報告"), state: "pending"}];
     if (status === "idle") {
       payload.project = "";
     } else {
-      payload.title = "M8 樣本外驗收";
+      payload.title = tr("M8 樣本外驗收");
       payload.steps = steps;
       if (status === "working") {
         steps[1].state = "active";
-        payload.message = "行情資料整理好了。我正在算費後績效。";
+        payload.message = tr("行情資料整理好了。我正在算費後績效。");
       } else if (status === "waiting_approval") {
         steps[1].state = "active";
-        payload.message = "有一段行情少了資料，等你決定怎麼處理。";
+        payload.message = tr("有一段行情少了資料，等你決定怎麼處理。");
       } else {
         steps[1].state = steps[2].state = "done";
         payload.completion = String(+new Date());
-        payload.message = "回測跑完了。費後績效與最大回撤已寫入報告，等你驗收。";
+        payload.message = tr("回測跑完了。費後績效與最大回撤已寫入報告，等你驗收。");
       }
     }
     show(payload, false);
@@ -232,16 +237,36 @@
     save("motion", motion.checked);
     show(current, true);
   };
-  catalog();
-  if (demo) {
-    var controls = document.getElementById("demo-controls");
-    controls.removeAttribute("hidden");
-    controls.onclick = function (event) {
-      var status = event.target.getAttribute("data-demo");
-      if (status) { example(status); }
-    };
-    example("working");
+  function start(selected) {
+    language = selected === "en" ? "en" : "zh-TW";
+    document.documentElement.lang = language === "en" ? "en" : "zh-Hant";
+    document.title = tr(document.title);
+    var texts = document.querySelectorAll("[data-i18n]");
+    var labels = document.querySelectorAll("[data-i18n-label]");
+    var i;
+    for (i = 0; i < texts.length; i += 1) {
+      texts[i].textContent = tr(texts[i].textContent);
+    }
+    for (i = 0; i < labels.length; i += 1) {
+      labels[i].setAttribute("aria-label", tr(labels[i].getAttribute("aria-label")));
+    }
+    latestReport = demo ? null : load("report." + language);
+    catalog();
+    if (demo) {
+      var controls = document.getElementById("demo-controls");
+      controls.removeAttribute("hidden");
+      controls.onclick = function (event) {
+        var status = event.target.getAttribute("data-demo");
+        if (status) { example(status); }
+      };
+      example("working");
+    } else {
+      poll();
+    }
+  }
+  if (language) {
+    start(language);
   } else {
-    poll();
+    getJson("language.json", function (data) { start(data && data.language); });
   }
 }());

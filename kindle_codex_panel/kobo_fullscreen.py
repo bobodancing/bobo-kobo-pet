@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from .kobo_ui import ROOT, pet_catalog
+from .i18n import EN, ZH, localized_asset, tr
 
 SIZE = (632, 840)
 PETS = ("rice-mouse", "striped-mouse")
@@ -42,6 +43,7 @@ DEMO = {
     "waiting_approval": {"message": "有一段行情少了資料，等你決定怎麼處理。"},
     "done": {"message": "回測跑完了。費後績效與最大回撤已寫入報告，等你驗收。"},
 }
+DESK_TEXT_ASSETS = tuple(f"{PETS[1]}-{state}.pbm" for state in (*DEMO, "offline"))
 FONT_FILES = (
     "C:/Windows/Fonts/msjh.ttc",
     "/System/Library/Fonts/PingFang.ttc",
@@ -75,7 +77,7 @@ def _text_lines(draw, value, font, width):
 
 def _text_block(draw, value, x, y, size, width, max_lines):
     font = _font(size)
-    lines = _text_lines(draw, value, font, width)
+    lines = list(_readable_lines(draw, value, font, width))
     if len(lines) > max_lines:
         lines = lines[:max_lines]
         while lines[-1] and draw.textlength(lines[-1] + "…", font=font) > width:
@@ -98,8 +100,7 @@ def desk_note_lines(value):
     return tuple(lines)
 
 
-def _reply_lines(draw, value, width):
-    font = _font(REPLY_FONT)
+def _readable_lines(draw, value, font, width):
     for paragraph in value.split("\n"):
         line = ""
         for word in re.findall(rf" +|(?:[!-~]+|.)[{REPLY_TRAILING}]*", paragraph):
@@ -123,15 +124,16 @@ def reply_layout(payload, *, compact=False):
     if not body or data.get("status") != "done":
         return None
     measure = ImageDraw.Draw(Image.new("1", (1, 1)))
-    title = data.get("title") or STATES["done"][1]
-    top = 536 + 39 * min(2, len(_text_lines(measure, title, _font(30), 511)))
+    title = data.get("title") or tr(data.get("language", ZH), STATES["done"][1])
+    top = 536 + 39 * min(2, sum(1 for _ in _readable_lines(measure, title, _font(30), 511)))
     bottom = COMPACT_DIALOG_BOTTOM - 7 if compact else REPLY_BOTTOM
-    wide = tuple(_reply_lines(measure, body, 523))
+    font = _font(REPLY_FONT)
+    wide = tuple(_readable_lines(measure, body, font, 523))
     if (len(wide) - 1) * REPLY_LINE_HEIGHT + REPLY_FONT <= bottom - top:
         return top, (wide,)
 
     rows = 1 + (bottom - 18 - top - REPLY_FONT) // REPLY_LINE_HEIGHT
-    lines = list(_reply_lines(measure, body, 491))
+    lines = list(_readable_lines(measure, body, font, 491))
     pages, page = [], []
     for line in lines:
         if line or page:
@@ -295,7 +297,7 @@ def _toolbar_image():
     return _monochrome(image)
 
 
-def _room_ui():
+def _room_ui(language=ZH):
     from PIL import Image, ImageDraw
 
     image = Image.new("L", SIZE, 255)
@@ -308,11 +310,11 @@ def _room_ui():
         ("休息結束", "開始下一輪", False),
     )):
         y = index * 106
-        draw.text((316, y + 24), title, fill=0, font=_font(32), anchor="mm")
-        _button(draw, (40, y + 50, 328, y + 100), action)
+        draw.text((316, y + 24), tr(language, title), fill=0, font=_font(32), anchor="mm")
+        _button(draw, (40, y + 50, 328, y + 100), tr(language, action))
         if can_end:
-            _button(draw, (344, y + 50, 592, y + 100), "結束本輪")
-    draw.text((541, 22), "有問題待答", fill=0, font=_font(23), anchor="mm")
+            _button(draw, (344, y + 50, 592, y + 100), tr(language, "結束本輪"))
+    draw.text((541, 22), tr(language, "有問題待答"), fill=0, font=_font(23), anchor="mm")
     for digit in range(10):
         draw.text((digit * 56 + 28, 791), str(digit), fill=0, font=_font(72), anchor="mm")
     return _monochrome(image)
@@ -347,15 +349,15 @@ def _bobo_room_art(image, draw, scene):
     image.paste(_sprite_luminance(sprite, pet), (x, 371), sprite.getchannel("A"))
 
 
-def _room_scene(name, pet_id=PETS[0]):
+def _room_scene(name, pet_id=PETS[0], language=ZH):
     from PIL import Image, ImageDraw, ImageOps
 
     image = Image.new("L", SIZE, 255)
     draw = ImageDraw.Draw(image)
-    _button(draw, (32, 26, 208, 76), "返回桌寵")
-    draw.text((316, 51), "專注房間", fill=0, font=_font(29), anchor="mm")
+    _button(draw, (32, 26, 208, 76), tr(language, "返回桌寵"))
+    draw.text((316, 51), tr(language, "專注房間"), fill=0, font=_font(29), anchor="mm")
     draw.line((40, 92, 592, 92), fill=0, width=2)
-    draw.text((423, 216), "分鐘", fill=0, font=_font(23), anchor="mm")
+    draw.text((423, 216), tr(language, "分鐘"), fill=0, font=_font(23), anchor="mm")
     for index in range(5):
         x = 120 + 80 * index
         draw.rounded_rectangle((x, 270, x + 71, 300), radius=5, outline=0, width=2)
@@ -425,6 +427,7 @@ def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1,
     from PIL import Image, ImageDraw
 
     pet = next(pack for pack in pet_catalog(include_hidden=True) if pack["id"] == pet_id)
+    language = data.get("language", ZH)
     status = data.get("status", "idle")
     if status not in STATES:
         status = "offline"
@@ -434,6 +437,7 @@ def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1,
     note = available_note if status == "idle" or (toggle and show_note) else ""
     if note:
         label = "便條"
+    label, default_title = tr(language, label), tr(language, default_title)
     image = Image.new("L", SIZE, 255)
     draw = ImageDraw.Draw(image)
 
@@ -453,7 +457,7 @@ def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1,
     if variant not in IDLE_VARIANTS:
         for x in range(202, 428, 8):
             draw.rectangle((x, 392, x + 3, 393), fill=0)
-    draw.text((316, 421), pet["name"], fill=0, font=_font(26), anchor="mm")
+    draw.text((316, 421), tr(language, pet["name"]), fill=0, font=_font(26), anchor="mm")
 
     dialog_bottom = COMPACT_DIALOG_BOTTOM if demo or compact else DIALOG_BOTTOM
     draw.rectangle((39, 465, 597, dialog_bottom + 5), fill=0)
@@ -471,7 +475,7 @@ def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1,
                       font=_font(REPLY_FONT), fill=0, anchor="lt")
         return _monochrome(image)
     if data.get("stale"):
-        draw.text((66 + label_width, 497), "進度待更新", fill=0, font=_font(19), anchor="lm")
+        draw.text((66 + label_width, 497), tr(language, "進度待更新"), fill=0, font=_font(19), anchor="lm")
     y = _text_block(draw, data.get("title") or default_title, 55, 532, 30, 511, 2)
     reply = data.get("reply_preview")
     message = reply or data.get("message")
@@ -486,7 +490,7 @@ def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1,
         count = sum(step["state"] == "done" for step in steps)
         active = next((step["label"] for step in reversed(steps)
                        if step["state"] in ("active", "failed")), "")
-        progress = f"進度 {count} / {len(steps)}"
+        progress = f"{tr(language, '進度')} {count} / {len(steps)}"
         if active:
             progress += "　" + active
         _text_block(draw, progress, 55, y + 4, 18, 511, 1)
@@ -495,19 +499,20 @@ def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1,
 
     if demo:
         for x, text in zip((34, 178, 322, 466), ("待機", "執行", "等你", "完成")):
-            _button(draw, (x, 777, x + 126, 823), text)
+            _button(draw, (x, 777, x + 126, 823), tr(language, text))
     return _monochrome(image)
 
 
-def _demo_status(status):
-    sample = {"status": status, **DEMO[status]}
+def _demo_status(status, language=ZH):
+    sample = {"status": status, "language": language,
+              **{key: tr(language, value) for key, value in DEMO[status].items()}}
     if status == "idle":
         return sample
     step_states = ("done", "done", "done") if status == "done" else ("done", "active", "pending")
     sample.update(
         project="Range Strat",
-        title="M8 樣本外驗收",
-        steps=[{"label": label, "state": state} for label, state in
+        title=tr(language, "M8 樣本外驗收"),
+        steps=[{"label": tr(language, label), "state": state} for label, state in
                zip(("檢查行情資料", "樣本外回測", "輸出驗收報告"), step_states)],
     )
     return sample
@@ -552,6 +557,16 @@ def build_offline_frames(destination):
         frame_image({"status": "working"}, PETS[0], variant=variant, compact=True).save(
             destination / f"{PETS[0]}-{variant}.pbm"
         )
+    build_english_frames(destination)
+
+
+def build_english_frames(destination):
+    _room_ui(EN).save(destination / localized_asset(ROOM_UI_ASSET))
+    for scene, name in zip(ROOM_SCENES, BOBO_ROOM_ASSETS):
+        _room_scene(scene, PETS[1], EN).save(destination / localized_asset(name))
+    for state, name in zip((*DEMO, "offline"), DESK_TEXT_ASSETS):
+        data = _demo_status(state, EN) if state in DEMO else {"status": state, "language": EN}
+        frame_image(data, PETS[1], demo=state in DEMO).save(destination / localized_asset(name))
 
 
 if __name__ == "__main__":

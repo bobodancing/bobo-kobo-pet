@@ -107,6 +107,11 @@ class Tray:
             self.icon_visible = bool(self.notify(0, c.byref(self.data)))  # NIM_ADD
         return self.icon_visible
 
+    def set_title(self, title):
+        self.data.tip = title
+        if self.icon_visible:
+            self.notify(1, c.byref(self.data))  # NIM_MODIFY
+
     def _message(self, hwnd, message, wparam, lparam):
         # A Win32 callback can arrive inside a Tcl call. Defer all Tk operations.
         if message == _TRAY_EVENT:

@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
 from .boboview_sources import Card, Item, MARKETS, Providers, QuoteError, TAIPEI, text_field
+from .i18n import EN, LANGUAGES, ZH, localized_asset, market_text, tr
 from .kobo_fullscreen import PETS, SIZE, _button, _font, _monochrome, _sprite_luminance
 from .kobo_ui import ROOT
 
@@ -76,11 +77,11 @@ def _art():
     return logo, sprite
 
 
-def _draw_card(draw, box, card, now):
+def _draw_card(draw, box, card, now, language):
     x, y, right, bottom = box
     draw.rounded_rectangle((x, y, right - 1, bottom - 1), 6, outline=0, width=1)
     if card is None:
-        draw.text(((x + right) // 2, (y + bottom) // 2), "未設定",
+        draw.text(((x + right) // 2, (y + bottom) // 2), tr(language, "未設定"),
                   font=_font(23), fill=0, anchor="mm")
         return
     left = x + 16
@@ -89,11 +90,12 @@ def _draw_card(draw, box, card, now):
     symbol, font = _fit(draw, symbol, width, 25, 16)
     draw.text((left, y + 17), symbol, font=font, fill=0, anchor="lt", stroke_width=1)
     label_left = left + int(draw.textlength(symbol, font=font)) + 10
+    name = tr(language, card.item.name)
     if right - label_left >= 55:
-        name, font = _fit(draw, card.item.name, right - label_left - 12, 17, 15)
+        name, font = _fit(draw, name, right - label_left - 12, 17, 15)
         draw.text((label_left, y + 22), name, font=font, fill=0, anchor="lt")
-    elif card.item.name:
-        name, font = _fit(draw, card.item.name, width, 15, 15)
+    elif name:
+        name, font = _fit(draw, name, width, 15, 15)
         draw.text((left, y + 46), name, font=font, fill=0, anchor="lt")
     price, font = _fit(draw, _price_label(card.price), width - 3, 45, 12)
     draw.text((left, y + 99), price, font=font, fill=0, anchor="ls", stroke_width=1)
@@ -102,7 +104,7 @@ def _draw_card(draw, box, card, now):
     change, font = _fit(draw, change, 145, 22, 14)
     draw.text((left, y + 137), change, font=font, fill=0, anchor="lt")
     change_end = left + int(draw.textlength(change, font=font)) + 10
-    draw.text((change_end, y + 140), "近 24 小時" if card.item.market == "KRAKEN" else "較昨收",
+    draw.text((change_end, y + 140), tr(language, "近 24 小時" if card.item.market == "KRAKEN" else "較昨收"),
               font=_font(16), fill=0, anchor="lt")
     draw.line((left, y + 166, right - 16, y + 166), fill=0)
     status = card.status + ("・延遲" if card.delayed and card.status != "延遲" else "")
@@ -115,11 +117,11 @@ def _draw_card(draw, box, card, now):
     if stamp:
         draw.text((right - 16, y + 181), stamp, font=_font(16), fill=0, anchor="rt")
         width -= int(draw.textlength(stamp, font=_font(16))) + 8
-    status, font = _fit(draw, status, width, 17, 14)
+    status, font = _fit(draw, market_text(language, status), width, 17, 14)
     draw.text((left, y + 180), status, font=font, fill=0, anchor="lt")
 
 
-def snapshot_pbm(cards=(), *, demo=False, offline=False, now=None):
+def snapshot_pbm(cards=(), *, demo=False, offline=False, now=None, language=ZH):
     from PIL import Image, ImageDraw
 
     now = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)
@@ -128,24 +130,24 @@ def snapshot_pbm(cards=(), *, demo=False, offline=False, now=None):
     logo, pet = _art()
     image.paste(logo.convert("L"), (29, 30), logo.getchannel("A"))
     draw.text((91, 55), "boboView", font=_font(41), fill=0, anchor="lm", stroke_width=1)
-    _button(draw, (464, 34, 608, 80), "← 返回桌寵")
+    _button(draw, (464, 34, 608, 80), tr(language, "← 返回桌寵"))
     draw.line((24, 105, 608, 105), fill=0, width=2)
     for index in range(6):
         left = 24 + index % 2 * 304
         top = 120 + index // 2 * 228
         _draw_card(draw, (left, top, left + 280, top + 210),
-                   cards[index] if index < len(cards) else None, now)
+                   cards[index] if index < len(cards) else None, now, language)
     image.paste(_sprite_luminance(pet, PETS[1]), (25, 802), pet.getchannel("A"))
     if demo:
-        draw.text((328, 819), "示意行情", font=_font(18), fill=0, anchor="lm")
-    draw.text((604, 819), "區網離線" if offline else "台灣時間 · 每 60 秒檢查",
+        draw.text((328, 819), tr(language, "示意行情"), font=_font(18), fill=0, anchor="lm")
+    draw.text((604, 819), tr(language, "區網離線" if offline else "台灣時間 · 每 60 秒檢查"),
               font=_font(17), fill=0, anchor="rm")
     buffer = BytesIO()
     _monochrome(image).save(buffer, format="PPM")
     return buffer.getvalue()
 
 
-def build_market_frames(directory):
+def build_market_frames(directory, *, languages=LANGUAGES):
     stamp = datetime(2026, 12, 1, 11, 25, tzinfo=TAIPEI)
     rows = (
         ("TW", "2330", "台積電", "TWD", "1025", "1.49", "盤中"),
@@ -158,10 +160,15 @@ def build_market_frames(directory):
     cards = tuple(Card(Item(*row[:4]), row[6], Decimal(row[4]), Decimal(row[5]),
                        stamp.replace(hour=5 if index >= 4 else 11, minute=(24, 25, 24, 18, 0, 0)[index]))
                   for index, row in enumerate(rows))
-    for name, frame in zip(MARKET_FRAME_ASSETS, (snapshot_pbm(cards, demo=True, now=stamp),
-                                                snapshot_pbm(), snapshot_pbm(offline=True))):
-        (directory / name).write_bytes(frame)
-    _build_market_walk(directory / MARKET_WALK_ASSET)
+    for language in languages:
+        frames = (snapshot_pbm(cards, demo=True, now=stamp, language=language),
+                  snapshot_pbm(language=language),
+                  snapshot_pbm(offline=True, language=language))
+        for name, frame in zip(MARKET_FRAME_ASSETS, frames):
+            file = localized_asset(name) if language == EN else name
+            (directory / file).write_bytes(frame)
+    if ZH in languages:
+        _build_market_walk(directory / MARKET_WALK_ASSET)
 
 
 def _build_market_walk(path):
@@ -279,8 +286,12 @@ class Watchlist:
         self._publish()
 
     def _publish(self):
-        body = snapshot_pbm(tuple(self.quotes.get(item, Card(item, "等候報價")) for item in self.items))
-        self.frame = ('"' + sha256(body).hexdigest() + '"', body)
+        cards = tuple(self.quotes.get(item, Card(item, "等候報價")) for item in self.items)
+        now = datetime.now(TAIPEI)
+        self.frames = {}
+        for language in LANGUAGES:
+            body = snapshot_pbm(cards, now=now, language=language)
+            self.frames[language] = ('"' + sha256(body).hexdigest() + '"', body)
 
     def entries(self):
         with self.lock:
@@ -306,9 +317,9 @@ class Watchlist:
                                   "dates": dates}
             return result
 
-    def snapshot(self):
+    def snapshot(self, language=ZH):
         with self.lock:
-            return self.frame
+            return self.frames[language]
 
     def _apply_items(self, items):
         with self.lock:

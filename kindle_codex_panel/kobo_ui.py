@@ -2,12 +2,14 @@
 
 from datetime import timedelta, timezone
 import hashlib
+from html import escape
 import json
 from pathlib import Path
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .agents import AGENT_NAMES, PendingQuestion, WaitingProject
+from .i18n import EN, ZH, tr, web_translations
 from .model import Snapshot
 
 
@@ -78,12 +80,22 @@ def pet_catalog(*, include_hidden: bool = False) -> List[Dict[str, Any]]:
     return sorted(packs, key=lambda item: (item["id"] != BUILTIN, item["id"]))
 
 
-def kobo_asset(url_path: str) -> Optional[Tuple[bytes, str]]:
+def kobo_asset(url_path: str, language=ZH) -> Optional[Tuple[bytes, str]]:
+    if url_path == "strings.js":
+        return web_translations(), "text/javascript; charset=utf-8"
     if url_path == "catalog.json":
         return _json(pet_catalog()), "application/json; charset=utf-8"
     if url_path in ASSET_TYPES:
         name, content_type = ASSET_TYPES[url_path]
-        return (ROOT / name).read_bytes(), content_type
+        body = (ROOT / name).read_bytes()
+        if name == "index.html":
+            body = body.replace(b'data-language=""', b'data-language="' + language.encode("ascii") + b'"')
+            if language == EN:
+                html = body.decode("utf-8").replace('lang="zh-Hant"', 'lang="en"')
+                html = re.sub(r'(data-i18n>|data-i18n-label aria-label=")([^<"]+)',
+                              lambda match: match[1] + escape(tr(language, match[2])), html)
+                body = html.encode("utf-8")
+        return body, content_type
     parts = url_path.split("/")
     if (len(parts) != 3 or parts[0] != "pets" or
             not PET_ID.fullmatch(parts[1]) or parts[1] in HIDDEN_PETS):
@@ -100,7 +112,8 @@ def kobo_asset(url_path: str) -> Optional[Tuple[bytes, str]]:
 
 def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
                 waiting_project: Optional[WaitingProject] = None, *, inline_reply: bool = False,
-                desk_note: Optional[Callable[[], str]] = None, note_toggle: bool = False) -> bytes:
+                desk_note: Optional[Callable[[], str]] = None, note_toggle: bool = False,
+                language=ZH) -> bytes:
     fresh_wait = [task for task in snapshot.sessions
                   if task.status == "waiting_approval" and task.freshness == "fresh"]
     hook_wait = max(fresh_wait, key=lambda task: task.updated_at, default=None)
@@ -111,12 +124,13 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
                      question.asked_at >= hook_wait.updated_at.timestamp()):
         name = AGENT_NAMES[question.agent_source]
         return _json({
+            "language": language,
             "status": "waiting_approval",
             "stale": False,
             "project": question.project,
             "agent_source": question.agent_source,
-            "title": f"{name} 有問題等你回答",
-            "message": f"請回到電腦上的 {name} 回覆。",
+            "title": tr(language, "{name} 有問題等你回答", name=name),
+            "message": tr(language, "請回到電腦上的 {name} 回覆。", name=name),
             "reply_preview": "",
             "steps": [],
             "updated": "",
@@ -169,10 +183,11 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
         if title == "Approval required" and (agent, task.tool_name) in {
                 ("antigravity", "ask_question"), ("claude-code", "AskUserQuestion"),
                 ("gemini-cli", "ask_user")}:
-            title = f"{name} 有問題等你回答"
+            title = tr(language, "{name} 有問題等你回答", name=name)
         elif title in HOOK_TITLES:
-            title = HOOK_TITLES[title].format(name=name)
+            title = tr(language, HOOK_TITLES[title], name=name)
     result = {
+        "language": language,
         "status": status,
         "stale": detail.freshness != "fresh",
         "project": detail.project if task and status != "idle" else "",

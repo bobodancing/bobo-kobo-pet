@@ -1,0 +1,52 @@
+# boboCoding for Kobo
+
+[English](README.md)
+
+**在 Kobo 上看 AI 工作進度。** 波波會在工具開始工作、等你回答或完成時換狀態。支援 **Codex、Antigravity、Claude Code、Gemini CLI**，可同時連動。待答時回到電腦上的工具操作。
+
+![boboCoding 原生畫面預覽，左側是波波與任務完成回覆，右側是 boboView 的六張行情卡片。](docs/images/runtime-preview.png)
+
+*由專案渲染器與安裝素材產生，任務文字和行情為示意資料。*
+
+## 兩種用法
+
+| 想做的事 | 使用方式 |
+| --- | --- |
+| **先看看波波和任務通知** | 從電腦或 Kobo 的內建瀏覽器開啟網頁版。Kobo 使用可互通的私人 Wi-Fi。 |
+| **用全螢幕、長文翻頁、便條、番茄鐘和 boboView** | 安裝原生版。支援 **Kobo Libra H2O（N873）**，參考韌體 **4.38.23852**。 |
+
+其他機型可先試用網頁版。 [機型相容表](docs/compatibility.md)
+
+## 從 Windows 開始
+
+1. 安裝 **Python 3.9 以上**，保留 Tkinter 與 Python Launcher。將專案解壓到沒有空格和特殊符號的資料夾，例如 `C:\boboCoding`。
+2. 在專案資料夾開啟終端機並安裝依賴。
+
+   ```powershell
+   py -3 -m pip install -r requirements.txt
+   ```
+
+3. 雙擊 [start-windows.cmd](start-windows.cmd)。在「總覽」選 **本機預覽模式**，按「啟動服務」和「本機預覽」。在預覽網址末尾加上 `?demo=1`，即可切換四種示意狀態。
+4. 讓 Kobo 和 Windows 加入同一個可互通的私人網路。切到 **區網模式**並啟動或重啟服務，從「Kobo 與工具」複製配對網址，貼到 Kobo 的內建瀏覽器。
+
+## 連動 AI 工具
+
+在控制台的「Kobo 與工具」找到你使用的工具，按「安裝／修復 Hooks」，再依提示重新載入設定。Codex 需要在 Hooks 設定審閱並信任。按該工具列的「發送測試事件」，確認 Kobo 顯示對應名稱，再到工具裡送出一個短任務驗證連動。
+
+Windows 服務在本機接收 Hook 事件，透過私人區網提供 Kobo 讀取。桌寵與番茄鐘可免行情金鑰使用。 [行情金鑰與連線說明](docs/installation.md#行情與金鑰)
+
+## 安裝或更新原生全螢幕版
+
+1. 若尚未安裝，先在 Libra H2O 安裝 [官方 NickelMenu](https://github.com/pgaskin/NickelMenu#installation)。
+2. 在 Windows 控制台啟動區網服務，接上 Kobo USB 並在裝置上點「連接」。
+3. 在「Kobo 與工具」點「USB 安裝／重新配對」並確認裝置。既有裝置可改用 [install-kobo.cmd](install-kobo.cmd)，輸入 `0` 保留配對。
+4. 安全退出 USB。若尚未看到選單入口，重新啟動 Kobo。從首頁 **NickelMenu → 桌上寵物** 開啟。碼錶進入番茄鐘，折線圖開啟 boboView，逃生門圖示用來退出。
+
+首次升級雙語版需透過 USB 安裝新版原生程式與素材。之後在 Windows 控制台「總覽」上方的 **Language / 語言** 選 **繁體中文** 或 **English** 並儲存。控制台立即切換，網頁重新整理後更新，原生版在下次連上 Windows 開啟時套用。離線開啟會沿用上次成功套用的語言。正在跑的番茄鐘會維持本次語言並繼續倒數。
+
+## 延伸閱讀
+
+- [完整安裝、移除與疑難排解](docs/installation.md)
+- [支援型號與相容性回報](docs/compatibility.md)
+- [免裝 Python 與跨機型移植規劃](docs/roadmap.md)
+- [授權](LICENSE) · [第三方來源](THIRD_PARTY.md)

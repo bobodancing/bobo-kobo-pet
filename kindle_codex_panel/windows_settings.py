@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from .boboview_sources import Providers
+from .i18n import LANGUAGES, ZH, language_code
 from .kobo_fullscreen import desk_note_lines
 
 
@@ -87,6 +88,23 @@ class NetworkSettings:
     def save(self, directory):
         self.validate()
         atomic_write(directory / "console.json", json.dumps(vars(self)).encode("utf-8"))
+
+
+class LanguagePreference:
+    def __init__(self, directory):
+        self.path = directory / "language.txt"
+
+    def read(self):
+        try:
+            with self.path.open("rb") as file:
+                return language_code(file.read(16).decode("ascii").strip())
+        except (OSError, UnicodeError):
+            return ZH
+
+    def save(self, language):
+        if language not in LANGUAGES:
+            raise ValueError("請選擇支援的語言。")
+        atomic_write(self.path, (language + "\n").encode("ascii"))
 
 
 class DeskNote:
