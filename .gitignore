@@ -1,0 +1,32 @@
+# Python caches and local virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Local configuration and generated files
+kobo-host-token.txt
+kobo-pairing-url.txt
+kobo-pairing.json
+boboCoding.lnk
+host.conf
+console.json
+watchlist.json
+desk-note.txt
+service-*.running
+*.dpapi
+/.adds/
+/.kobo/
+/archive/local-cache/
+/.codex/hooks.json
+/.agents/hooks.json
+/.claude/settings.local.json
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+*.log
+*.tmp

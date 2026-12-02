@@ -1,0 +1,380 @@
+"""Drive providers, the paired HTTP routes and watchlist persistence with fixtures."""
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from http.client import HTTPConnection
+from io import BytesIO
+import json
+from pathlib import Path
+import socket
+from queue import Empty, Queue
+from time import monotonic, sleep
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from PIL import Image, ImageChops
+from kindle_codex_panel.boboview import (
+    TAIPEI, Card, Item, Providers, QuoteError, Watchlist, selections, snapshot_pbm,
+)
+from kindle_codex_panel.boboview_sources import ALPACA, ALPACA_ASSETS, EXCHANGES, FUGLE, KrakenFeed, _json_get
+from kindle_codex_panel.server import build_server
+
+
+NOW = datetime(2026, 12, 1, 11, 25, tzinfo=TAIPEI)
+MICROS = int(NOW.timestamp() * 1_000_000)
+
+
+class Quotes(unittest.TestCase):
+    def test_fugle(self):
+        quote = {"symbol": "2330", "lastTrade": {"price": 1010, "time": MICROS},
+                 "lastTrial": {"price": 1099, "time": MICROS}, "previousClose": 1000, "isOpen": True}
+
+        def get(url, headers):
+            self.assertEqual(headers, {"X-API-KEY": "fixture-key"})
+            if url == FUGLE + "ticker/2330":
+                return {"symbol": "2330", "name": "台積電", "tradingCurrency": "NTD"}
+            self.assertEqual(url, FUGLE + "quote/2330")
+            return quote
+
+        provider = Providers("fixture-key", get=get)
+        item = provider.validate("TW", "2330")
+        self.assertEqual(item, Item("TW", "2330", "台積電", "TWD"))
+        card = provider._fugle_quote(item, NOW)
+        self.assertEqual((card.time, card.price, card.change, card.status), (NOW, 1010, 1, "盤中"))
+        quote.update(isClose=True, closePrice=1020, closeTime=MICROS)
+        self.assertEqual(provider._fugle_quote(item, NOW).price, 1020)
+        self.assertEqual(provider._fugle_quote(item, NOW + timedelta(days=4)).status, "休市")
+        self.assertEqual(Providers("fixture-key", True, get=get)._fugle_quote(item, NOW).status, "延遲")
+        quote["isDelayedClose"] = True
+        self.assertEqual(provider._fugle_quote(item, NOW).price, 1010)
+        quote.pop("previousClose")
+        self.assertIsNone(provider._fugle_quote(item, NOW).change)
+        quote.pop("lastTrade")
+        with self.assertRaisesRegex(QuoteError, "尚無成交"):
+            provider._fugle_quote(item, NOW)
+        with self.assertRaisesRegex(QuoteError, "缺少富果金鑰"):
+            Providers()._fugle_quote(item, NOW)
+
+    def test_alpaca_iex_batch_and_previous_day(self):
+        calls = []
+        def get(url, headers):
+            self.assertEqual(headers, {"APCA-API-KEY-ID": "fixture-id", "APCA-API-SECRET-KEY": "fixture-key"})
+            if url.startswith(ALPACA_ASSETS):
+                symbol = url.removeprefix(ALPACA_ASSETS)
+                return {"symbol": symbol, "class": "us_equity", "name": "Example " + symbol}
+            self.assertEqual(urlsplit(url)._replace(query="").geturl(), ALPACA)
+            self.assertEqual(parse_qs(urlsplit(url).query), {"symbols": ["AAPL,NVDA"], "feed": ["iex"]})
+            calls.append(url)
+            return {
+                "AAPL": {"latestTrade": {"p": "120.25", "t": "2026-12-01T15:55:43.12345678Z"},
+                         "dailyBar": {"c": 119, "t": "2026-12-01T05:00:00Z"},
+                         "prevDailyBar": {"c": 100, "t": "2026-11-30T05:00:00Z"}},
+                "NVDA": {"latestTrade": {"p": "130.00", "t": "2026-12-01T15:21:00Z"},
+                         "dailyBar": {"t": "2026-12-01T05:00:00Z"},
+                         "prevDailyBar": {"c": 120, "t": "2026-12-01T05:00:00Z"}},
+            }
+        provider = Providers(alpaca_key="fixture-id", alpaca_secret="fixture-key", get=get)
+        items = [provider.validate("US", symbol) for symbol in ("AAPL", "NVDA")]
+        self.assertEqual(items[0].name, "Example AAPL")
+        aapl, nvda = next(provider.updates(items, NOW)).values()
+        self.assertEqual((aapl.price, aapl.change, aapl.status), (Decimal("120.25"), Decimal("20.25"), "IEX 行情"))
+        self.assertIsNone(nvda.change)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(next(Providers().updates(items, NOW))[items[0]], "缺少 Alpaca 金鑰")
+        provider.get = lambda *_: {"AAPL": {"latestTrade": {"p": 1}}}
+        self.assertEqual(next(provider.updates(items, NOW))[items[0]], "IEX 尚無成交")
+
+    def test_official_batch_fallback_and_missing_fields(self):
+        calls = []
+        def official(url):
+            calls.append(url)
+            if url == EXCHANGES["TWSE"]:
+                return [{"Date": "1151201", "Code": "2330", "Name": "台積電",
+                         "ClosingPrice": "1,025.00", "Change": "+25.00"}]
+            self.assertEqual(url, EXCHANGES["TPEx"])
+            return [{"Date": "2026/11/30", "SecuritiesCompanyCode": "6488", "CompanyName": "環球晶",
+                     "Close": "618.00", "Change": "除權"}]
+        provider = Providers(official=official)
+        items = [provider.validate("TW", symbol) for symbol in ("2330", "6488")]
+        twse,tpex = next(provider.updates(items, NOW)).values()
+        self.assertEqual((twse.status, twse.day, twse.time, twse.price, twse.change),
+                         ("收盤價", date(2026,12,1), None, Decimal("1025.00"), Decimal("2.5")))
+        self.assertEqual((tpex.day, tpex.time, tpex.change), (date(2026,11,30), None, None))
+        self.assertEqual(sorted(calls), sorted(EXCHANGES.values()))
+        self.assertIn("缺少富果金鑰", provider.modes()["TW"])
+        for code, reason in ((401, "行情權限不足"), (403, "行情權限不足"), (429, "供應商查詢過於頻繁")):
+            error=HTTPError("https://example.invalid",code,"",{},None)
+            with patch("kindle_codex_panel.boboview_sources.build_opener") as factory:
+                factory.return_value.open.side_effect=error
+                with self.assertRaisesRegex(QuoteError, reason):
+                    _json_get("https://example.invalid")
+        def forbidden(*_):
+            raise QuoteError("行情權限不足")
+        fallback = Providers("fixture", get=forbidden, official=official)
+        self.assertEqual(next(fallback.updates(items, NOW))[items[0]].status, "收盤價")
+        self.assertIn("行情權限不足", fallback.modes()["TW"])
+
+    def test_market_batches_publish_independently(self):
+        blocking, release = Event(), Event()
+        def official(_):
+            blocking.set()
+            release.wait(3)
+            raise QuoteError("官方查詢逾時")
+        p=Providers(alpaca_key="fixture", alpaca_secret="fixture", get=lambda *_: {}, official=official)
+        tw=Item("TW","2330","台積電","TWD")
+        us=Item("US","AAPL","Apple","USD")
+        coin=Item("KRAKEN","BTC/USD","比特幣","USD")
+        batches=p.updates((tw,us,coin),NOW)
+        try:
+            self.assertIn(coin,next(batches))
+            self.assertIn(us,next(batches))
+            self.assertTrue(blocking.wait(1))
+        finally:
+            release.set()
+        self.assertIn(tw,next(batches))
+
+    def test_kraken_disconnect_and_resubscribe(self):
+        from websocket import WebSocketTimeoutException
+
+        class Socket:
+            def __init__(self, price):
+                self.queue = Queue()
+                self.sent = []
+                for message in (
+                    {"channel": "instrument", "type": "snapshot", "data": {"pairs": [
+                        {"symbol": "BTC/USD"}, {"symbol": "ETH/USD"}]}},
+                    {"channel": "ticker", "data": [{"symbol": "BTC/USD", "change_pct": 3.1, "last": 99}]},
+                    {"channel": "trade", "data": [
+                        {"symbol": "BTC/USD", "price": price, "timestamp": NOW.isoformat(), "trade_id": price},
+                        {"symbol": "BTC/USD", "price": 1, "timestamp": "invalid", "trade_id": 0}]},
+                ):
+                    self.queue.put(json.dumps(message))
+            def send(self, request):
+                self.sent.append(json.loads(request)["params"])
+            def recv(self):
+                try:
+                    return self.queue.get(timeout=.1)
+                except Empty:
+                    raise WebSocketTimeoutException()
+            def settimeout(self, _):
+                pass
+            def close(self, **_):
+                pass
+
+        first,second=Socket(50),Socket(51)
+        sockets=iter((first,second))
+        stream=KrakenFeed(connect=lambda *args,**kwargs: next(sockets))
+        btc=Item("KRAKEN","BTC/USD","比特幣","USD")
+        legacy=Item("KRAKEN","ZZZ/USD","ZZZ","USD")
+        stream.configure((legacy,btc))
+
+        def wait(predicate):
+            end=monotonic()+4
+            while monotonic()<end:
+                value=stream.cards((btc,legacy))[btc]
+                if isinstance(value,Card) and predicate(value):
+                    return value
+                sleep(.025)
+            self.fail("Kraken did not reach the expected state")
+
+        stream.start()
+        try:
+            before=wait(lambda card: card.price==50 and card.status=="最新成交")
+            self.assertEqual((before.time,before.change),(NOW,Decimal("3.1")))
+            self.assertEqual(stream.cards((legacy,))[legacy],"Kraken 不支援此交易對")
+            first.queue.put("")
+            self.assertEqual(wait(lambda card: card.status=="更新中斷").price,50)
+            self.assertEqual(wait(lambda card: card.price==51).status,"最新成交")
+            for socket in (first,second):
+                self.assertEqual([x["channel"] for x in socket.sent],["instrument","ticker","trade"])
+                self.assertEqual(socket.sent[-1]["symbol"],["BTC/USD"])
+        finally:
+            stream.stop()
+            stream.worker.join(3)
+
+    def test_local_format_validation(self):
+        with self.assertRaises(QuoteError):
+            selections([{"market": "EU", "symbol": "AAPL"}])
+        with self.assertRaisesRegex(QuoteError, "已在"):
+            selections([{"market": "COINBASE", "symbol": value} for value in ("BTC/USD", "btc-usd")])
+        with self.assertRaises(QuoteError):
+            selections([{"market": "TW", "symbol": str(2000 + i)} for i in range(7)])
+
+
+class FixtureProviders:
+    def __init__(self):
+        self.validation_failure = None
+        self.quote_failure = None
+        self.updated = None
+        self.blocked = Event()
+        self.release = Event()
+
+    def validate(self, market, symbol):
+        if self.validation_failure:
+            raise QuoteError(self.validation_failure)
+        return Item(market, symbol, ("較長的測試名稱" * 7), "TWD" if market == "TW" else "USD")
+
+    def configure(self, _):
+        pass
+
+    def modes(self):
+        return {"TW": "測試模式"}
+
+    def updates(self, items, now):
+        result = {}
+        for item in items:
+            try:
+                result[item] = self.quote(item, now)
+            except QuoteError as error:
+                result[item] = str(error)
+        yield result
+
+    def quote(self, item, now):
+        if self.updated == item.symbol:
+            self.blocked.set()
+            self.release.wait(3)
+            price = Decimal("1200005.00000012")
+        elif self.quote_failure == item.symbol:
+            raise QuoteError("行情權限不足")
+        else:
+            price = Decimal("1000007.00000012")
+        status = "最新成交" if item.market == "KRAKEN" else "IEX 行情" if item.market == "US" else "已收盤"
+        return Card(item, status, price, Decimal("1.25"), NOW - timedelta(days=1))
+
+
+def rectangle_diffs(before, after):
+    with Image.open(BytesIO(before)) as old, Image.open(BytesIO(after)) as new:
+        return ImageChops.difference(old.convert("L"), new.convert("L")).getbbox()
+
+
+class WatchlistTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path = Path(self.folder.name) / "watchlist.json"
+        self.providers = FixtureProviders()
+        self.watchlist = Watchlist(self.path, self.providers)
+        self.rows = [{"market": market, "symbol": symbol} for market, symbol in (
+            ("TW", "2330"), ("KRAKEN", "BTC/USD"), ("TW", "0050"),
+            ("KRAKEN", "ETH/USD"), ("US", "AAPL"), ("US", "NVDA"),
+        )]
+
+    def test_mixed_sort_rollback_and_restart(self):
+        self.assertEqual(self.watchlist.entries(), [])
+        items = self.watchlist.save(self.rows)
+        self.assertEqual(len(items), 6)
+        self.assertEqual(items[1]["symbol"], "BTC/USD")
+        reverse = self.watchlist.save(self.rows[::-1])
+        self.assertEqual(reverse, list(reversed(items)))
+        before = self.path.read_bytes()
+        tag = self.watchlist.snapshot()[0]
+        for error in ("查詢逾時", "行情權限不足"):
+            self.providers.validation_failure = error
+            replacement = [dict(self.rows[0], symbol="9999"), *self.rows[1:]]
+            with self.assertRaisesRegex(QuoteError, error):
+                self.watchlist.save(replacement)
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(self.watchlist.snapshot()[0], tag)
+        self.assertEqual(Watchlist(self.path, self.providers).entries(), reverse)
+
+    def test_legacy_manifest_keeps_order_and_unsupported_pair(self):
+        self.path.write_text(json.dumps([
+            {"market": "COINBASE", "symbol": "BTC-USD", "name": "比特幣", "currency": "USD"},
+            {"market": "TW", "symbol": "2330", "name": "台積電", "currency": "TWD"},
+            {"market": "COINBASE", "symbol": "ETH-USD", "name": "以太幣", "currency": "USD"},
+            {"market": "COINBASE", "symbol": "UNKNOWN-USD", "name": "Unknown", "currency": "USD"},
+        ]),encoding="utf-8")
+        loaded=Watchlist(self.path,self.providers)
+        self.assertEqual([x["symbol"] for x in loaded.entries()],
+                         ["BTC/USD","2330","ETH/USD","UNKNOWN/USD"])
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))[0]["market"],"KRAKEN")
+        feed=KrakenFeed()
+        feed._message({"channel":"instrument","type":"snapshot","data":{"pairs":[{"symbol":"BTC/USD"}]}},())
+        self.assertEqual(feed.cards((loaded.items[-1],))[loaded.items[-1]],"Kraken 不支援此交易對")
+
+    def test_refresh_and_per_card_failure(self):
+        self.watchlist.save(self.rows)
+        self.watchlist.refresh()
+        before = self.watchlist.snapshot()
+        self.assertIsNone(rectangle_diffs(before[1], snapshot_pbm(tuple(self.watchlist.quotes.values()))))
+        self.watchlist.refresh()
+        self.assertEqual(self.watchlist.snapshot(), before)
+        self.providers.updated = "2330"
+        worker = Thread(target=self.watchlist.refresh)
+        worker.start()
+        try:
+            self.assertTrue(self.providers.blocked.wait(1))
+            self.assertEqual(self.watchlist.snapshot(), before)
+        finally:
+            self.providers.release.set()
+            worker.join()
+        after = self.watchlist.snapshot()
+        x0, y0, x1, y1 = rectangle_diffs(before[1], after[1])
+        self.assertTrue(24 <= x0 < x1 <= 304 and 120 <= y0 < y1 <= 330)
+        self.providers.updated = None
+        self.providers.quote_failure = "2330"
+        self.watchlist.refresh()
+        failed = self.watchlist.quotes[self.watchlist.items[0]]
+        self.assertEqual((failed.status, failed.price, failed.time),
+                         ("更新中斷", Decimal("1200005.00000012"), NOW - timedelta(days=1)))
+        self.providers.quote_failure = None
+        self.watchlist.refresh()
+        self.assertEqual(self.watchlist.quotes[self.watchlist.items[0]].status, "已收盤")
+
+    def test_paired_http_and_local_setting_boundary(self):
+        server = build_server("0.0.0.0", 0, "4321", watchlist=self.watchlist)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        local = f"127.0.0.1:{server.server_port}"
+
+        def request(method, route, headers=None, body=None, address="127.0.0.1"):
+            connection = HTTPConnection(address, server.server_port, timeout=4)
+            try:
+                connection.request(method, route, body, headers or {})
+                response = connection.getresponse()
+                return response.status, dict(response.getheaders()), response.read()
+            finally:
+                connection.close()
+
+        endpoint = "/boboview/watchlist"
+        frame = "/panel/4321/kobo/boboview.pbm"
+        self.assertEqual(request("GET", "/boboview/")[0], 200)
+        self.assertEqual(request("GET", endpoint, {"Host": "example.invalid"})[0], 404)
+        body = json.dumps({"items": self.rows, "revision": self.watchlist.settings()["revision"]})
+        for origin in ("https://example.invalid", None):
+            headers = {"Content-Type": "application/json"}
+            if origin is not None:
+                headers["Origin"] = origin
+            self.assertEqual(request("POST", endpoint, headers, body)[0], 403)
+        status, headers, bitmap = request("GET", frame)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(bitmap), 66371)
+        self.assertEqual(request("GET", frame, {"If-None-Match": headers["ETag"]})[0], 304)
+        self.assertEqual(request("GET", frame.replace("4321", "4322"))[0], 404)
+        self.assertEqual(request("POST", endpoint, {"Origin": "http://" + local,
+                                                    "Content-Type": "application/json"}, body)[0], 200)
+        self.assertEqual(request("POST", endpoint, {"Origin": "http://" + local,
+                                                    "Content-Type": "application/json"}, body)[0], 409)
+        self.assertNotEqual(request("GET", frame)[1]["ETag"], headers["ETag"])
+        for address in set(socket.gethostbyname_ex(socket.gethostname())[2]):
+            if address.startswith("127."):
+                continue
+            self.assertEqual(request("GET", frame, address=address)[0], 200)
+            self.assertEqual(request("GET", endpoint, {"Host": local}, address=address)[0], 404)
+            self.assertEqual(request("POST", endpoint, {"Host": local, "Origin": "http://" + local,
+                                                        "Content-Type": "application/json"},
+                                     body, address=address)[0], 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

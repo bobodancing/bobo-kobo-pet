@@ -1,0 +1,11 @@
+{
+  "name": "波波",
+  "poses": {
+    "idle": ["idle.png", "walk.png"],
+    "working": ["work.png"],
+    "waiting_approval": ["wait.png"],
+    "done": ["celebrate.png", "idle.png"],
+    "failed": ["wait.png"],
+    "offline": ["sleep.png"]
+  }
+}

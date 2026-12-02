@@ -1,0 +1,11 @@
+menu_item :main :桌上寵物 :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-desk-pet/fullscreen.sh auto
+menu_item :reader :桌上寵物 :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-desk-pet/fullscreen.sh
+menu_item :reader :桌上寵物（展示） :cmd_spawn :quiet:/bin/sh /mnt/onboard/.adds/kobo-desk-pet/fullscreen.sh demo
+menu_item :reader :桌寵全螢幕紀錄 :cmd_output :2000:cat /mnt/onboard/.adds/kobo-desk-pet/fullscreen.log 2>/dev/null || echo 尚無紀錄。請先開啟「桌上寵物」。
+menu_item :reader :桌上寵物（彈窗備援） :cmd_output :4000:quiet:/bin/sh /mnt/onboard/.adds/kobo-desk-pet/launch.sh
+chain_success :nickel_browser :modal:http://127.0.0.1:17874/
+chain_failure :dbg_msg :本機程式啟動失敗。請查看「桌寵啟動紀錄」。
+menu_item :reader :桌上寵物（彈窗展示） :cmd_output :4000:quiet:/bin/sh /mnt/onboard/.adds/kobo-desk-pet/launch.sh
+chain_success :nickel_browser :modal:http://127.0.0.1:17874/?demo=1
+chain_failure :dbg_msg :本機程式啟動失敗。請查看「桌寵啟動紀錄」。
+menu_item :reader :桌寵啟動紀錄 :cmd_output :2000:cat /mnt/onboard/.adds/kobo-desk-pet/startup.log 2>/dev/null || echo Open the local pet once to record startup.

@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boboView 自選清單</title>
+<style>
+:root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #161616; background: #f6f6f4 }
+body { max-width: 760px; margin: 0 auto; padding: 24px }
+h1 { margin: 0 0 20px; letter-spacing: -.04em }
+form, ol, .grid { margin: 0 0 22px }
+form, li, .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+label { display: grid; gap: 4px }
+button, select, input { padding: 8px 12px; border: 1px solid #222; border-radius: 5px; font: inherit; background: white }
+button { cursor: pointer }
+button[disabled] { opacity: .5; cursor: default }
+button.primary { color: white; background: #171717 }
+ol { padding-left: 0; list-style: none }
+li { justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #ddd }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+.grid span { border: 1px solid #888; overflow-wrap: anywhere; min-height: 34px; padding: 10px; border-radius: 5px }
+small { color: #444 }
+.sources { margin: 8px 0 18px; display: grid; gap: 4px }
+#items small { display: block }
+#feedback { min-height: 1.5em }
+</style>
+<main>
+  <h1>boboView 自選清單</h1>
+  <div class="sources" id="sources" aria-label="行情來源狀態"></div>
+  <form id="add">
+    <label>市場 <select id="market"><option value="TW">台股</option><option value="US">美股</option><option value="KRAKEN">Kraken</option></select></label>
+    <label>代號或交易對 <input id="symbol" required maxlength="32" placeholder="2330、AAPL 或 BTC/USD" autocomplete="off"></label>
+    <button type="submit">新增</button>
+  </form>
+  <ol id="items" aria-label="自選排序"></ol>
+  <h2>排列預覽</h2>
+  <div class="grid" id="preview"></div>
+  <button id="save" class="primary">儲存清單</button>
+  <button id="reload">重新載入已儲存清單</button>
+  <p id="feedback" role="status"></p>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const endpoint = "/boboview/watchlist";
+let items = [];
+let modes = {};
+let statuses = new Map();
+let busy = true;
+let loaded = false;
+let revision = null;
+const formatSymbol = item => item.symbol;
+const markets = {TW: "台股", US: "美股／ETF", KRAKEN: "Kraken"};
+const identity = item => item.market + ":" + item.symbol;
+function render() {
+  byId("save").disabled = busy || !loaded;
+  byId("reload").disabled = busy;
+  byId("add").querySelector("button").disabled = busy || !loaded || items.length === 6;
+  const list = byId("items");
+  const sources = byId("sources");
+  sources.replaceChildren();
+  for (const [market, label] of Object.entries(markets)) {
+    if (!modes[market]) continue;
+    const row = document.createElement("small");
+    row.textContent = label + "　" + modes[market];
+    sources.append(row);
+  }
+  list.replaceChildren();
+  items.forEach((item, index) => {
+    const row = document.createElement("li");
+    const text = document.createElement("span");
+    text.textContent = formatSymbol(item) + " " + (item.name || markets[item.market]);
+    const state = statuses.get(identity(item));
+    if (state) {
+      const detail = document.createElement("small");
+      detail.textContent = state;
+      text.append(detail);
+    }
+    const tools = document.createElement("span");
+    tools.className = "tools";
+    for (const [label, disabled, action] of [
+      ["上移", index === 0, () => { [items[index - 1], items[index]] = [items[index], items[index - 1]]; }],
+      ["下移", index + 1 === items.length, () => { [items[index], items[index + 1]] = [items[index + 1], items[index]]; }],
+      ["移除", false, () => items.splice(index, 1)]
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.disabled = disabled || busy;
+      button.setAttribute("aria-label", label + " " + formatSymbol(item));
+      button.onclick = () => { action(); render(); };
+      tools.append(button);
+    }
+    row.append(text, tools);
+    list.append(row);
+  });
+  const preview = byId("preview");
+  preview.replaceChildren();
+  for (let index = 0; index < 6; index++) {
+    const card = document.createElement("span");
+    card.textContent = items[index] ? formatSymbol(items[index]) + " " + (items[index].name || "") : "未設定";
+    preview.append(card);
+  }
+}
+byId("add").onsubmit = event => {
+  event.preventDefault();
+  if (items.length === 6) return;
+  const market = byId("market").value;
+  let symbol = byId("symbol").value.trim().toUpperCase();
+  if (market === "KRAKEN") symbol = symbol.replace("-", "/");
+  if (items.some(item => item.market === market && item.symbol === symbol)) {
+    byId("feedback").textContent = "這個代號已在清單中。";
+    return;
+  }
+  items.push({market, symbol});
+  byId("symbol").value = "";
+  byId("feedback").textContent = "";
+  render();
+};
+async function request(options) {
+  const response = await fetch(endpoint, options);
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || "無法存取自選清單。");
+  return data;
+}
+function readStatuses(data) {
+  modes = data.modes;
+  statuses = new Map(data.items.map(item => [identity(item), item.status]));
+}
+byId("save").onclick = async () => {
+  busy = true;
+  byId("feedback").textContent = "正在驗證代號與行情權限…";
+  render();
+  try {
+    const saved = await request({method: "POST", headers: {"Content-Type": "application/json"},
+                                 body: JSON.stringify({items, revision})});
+    items = saved.items;
+    revision = saved.revision;
+    readStatuses(saved);
+    byId("feedback").textContent = "已儲存。Kobo 下次讀取快照時會套用。";
+  } catch (error) {
+    byId("feedback").textContent = error.message + " 原有清單仍保留。";
+  } finally {
+    busy = false;
+    render();
+  }
+};
+async function reload() {
+  busy = true;
+  render();
+  try {
+    const saved = await request();
+    items = saved.items;
+    revision = saved.revision;
+    readStatuses(saved);
+    loaded = true;
+    byId("feedback").textContent = "";
+  } catch (error) {
+    byId("feedback").textContent = error.message;
+  } finally {
+    busy = false;
+    render();
+  }
+}
+byId("reload").onclick = reload;
+reload();
+setInterval(async () => {
+  if (!loaded || busy) return;
+  try {
+    const data = await request();
+    if (!busy) { readStatuses(data); render(); }
+  } catch (error) {
+    // Keep local edits and the last visible source state during a disconnect.
+  }
+}, 15000);
+</script>
+</html>

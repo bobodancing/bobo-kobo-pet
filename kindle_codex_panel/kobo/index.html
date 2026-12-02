@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>桌上寵物</title>
+  <link rel="stylesheet" href="pet.css">
+</head>
+<body>
+  <main class="desk">
+    <header class="header">
+      <h1>桌上寵物</h1>
+      <label id="pet-options" class="picker" for="pet-picker" hidden>
+        <span>換寵物</span>
+        <select id="pet-picker" aria-label="換寵物"></select>
+      </label>
+    </header>
+    <div class="habitat">
+      <img id="pet-frame" alt="" width="256" height="168">
+      <div class="ground" aria-hidden="true"></div>
+      <p id="pet-name" class="pet-name"></p>
+    </div>
+    <section class="bubble" aria-label="寵物回報" aria-live="polite">
+      <div class="bubble-point" aria-hidden="true"></div>
+      <div class="state-line">
+        <strong id="state">連線中</strong>
+        <span id="freshness"></span>
+      </div>
+      <h2 id="headline">正在連線到工作台</h2>
+      <p id="message"></p>
+      <p id="step"></p>
+    </section>
+    <footer class="footer">
+      <span id="project"></span>
+      <time id="updated"></time>
+      <label class="motion" for="motion">
+        <input id="motion" type="checkbox" checked> 短動畫
+      </label>
+    </footer>
+    <nav id="demo-controls" hidden aria-label="預覽情境">
+      <span>展示模式</span>
+      <button type="button" data-demo="idle">待機</button>
+      <button type="button" data-demo="working">執行</button>
+      <button type="button" data-demo="waiting_approval">等你</button>
+      <button type="button" data-demo="done">完成</button>
+    </nav>
+    <noscript><p>請啟用瀏覽器的 JavaScript 來讀取任務。</p></noscript>
+  </main>
+  <script src="pet.js"></script>
+</body>
+</html>

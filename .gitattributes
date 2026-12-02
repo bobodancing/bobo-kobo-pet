@@ -1,0 +1,8 @@
+* text=auto
+*.cmd text eol=crlf
+*.sh text eol=lf
+kobo-native/nickelmenu-config text eol=lf
+*.pbm binary
+*.png binary
+*.tgz binary
+kobo-native/kobo-desk-pet binary
