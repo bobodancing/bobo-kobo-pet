@@ -136,7 +136,7 @@ class Console:
         footer.bind("<Configure>", lambda event: feedback.configure(
             wraplength=max(50, event.width - exit_button.winfo_reqwidth() - 56)))
         self.pages = {}
-        for name, build in (("總覽", self.build_home), ("自選清單", self.build_list),
+        for name, build in (("總覽", self.build_home), ("boboView", self.build_list),
                             ("行情來源", self.build_sources), ("Kobo 與工具", self.build_links)):
             self.tab_buttons[name] = self.control(tk.Button,
                 self.tabs, text=name, command=lambda target=name: self.select_page(target),
@@ -591,17 +591,54 @@ class Console:
         symbol.bind("<Return>", lambda _: self.edit_list("add"))
         for text, action in (("新增", "add"), ("替換所選", "replace"), ("移除所選", "remove")):
             self.control(ttk.Button, form, text=text, command=lambda op=action: self.edit_list(op)).pack(side="left", padx=(0, 5))
-        grid = row(page, SURFACE)
+        section = tk.Frame(page, bg=SURFACE)
+        section.pack(fill="both", expand=True)
+        cards = row(section, SURFACE)
+        cards.grid_columnconfigure(0, weight=1)
+        viewport = tk.Canvas(cards, width=1, height=1, bg=SURFACE, highlightthickness=0, yscrollincrement=24)
+        viewport.grid(row=0, column=0, sticky="ew")
+        scrollbar = ttk.Scrollbar(cards, orient="vertical", command=viewport.yview)
+        viewport.configure(yscrollcommand=scrollbar.set)
+        grid = tk.Frame(viewport, bg=SURFACE)
+        grid_window = viewport.create_window(0, 0, anchor="nw", window=grid)
+        viewport.bind("<Configure>", lambda event: viewport.itemconfigure(grid_window, width=event.width))
+
+        tile_padding = 16
+
+        def wrap_tile(event):
+            tile = event.widget
+            width = max(1, event.width - 2 * (tile_padding + 1))
+            if width != int(tile.cget("wraplength")):
+                tile.configure(wraplength=width)
+
+        def scroll_cards(event):
+            if event.delta and scrollbar.winfo_manager():
+                steps = max(1, abs(event.delta) // 120)
+                viewport.yview_scroll(-steps if event.delta > 0 else steps, "units")
+                return "break"
+
+        def reveal_tile(event):
+            if not scrollbar.winfo_manager():
+                return
+            tile = event.widget
+            top, height = viewport.canvasy(0), viewport.winfo_height()
+            if tile.winfo_y() < top or tile.winfo_y() + tile.winfo_height() > top + height:
+                viewport.yview_moveto(tile.winfo_y() / grid.winfo_height())
+
+        viewport.bind("<MouseWheel>", scroll_cards)
         self.tiles = []
         for index in range(6):
             column, line = index % 2, index // 2
             grid.grid_columnconfigure(column, weight=1, uniform="pick")
             tile = tk.Button(grid, bd=0, highlightthickness=1, highlightbackground=LINE,
-                             font=(FONT, 13, "bold"), justify="left", anchor="w", padx=16, pady=8,
+                             font=(FONT, 13, "bold"), justify="left", anchor="w", padx=tile_padding, pady=8,
                              command=lambda slot=index: self.select_item(slot))
             tile.grid(row=line, column=column, sticky="nsew", padx=(0, 5) if column == 0 else (5, 0), pady=(0, 7))
+            tile.bind("<Configure>", wrap_tile)
+            tile.bind("<MouseWheel>", scroll_cards)
+            tile.bind("<FocusIn>", reveal_tile)
             self.tiles.append(tile)
-        tools = row(page, SURFACE)
+        tools = row(section, SURFACE)
         self.control(ttk.Button, tools, text="上移", command=lambda: self.edit_list("up")).pack(side="left", padx=(0, 6))
         self.control(ttk.Button, tools, text="下移", command=lambda: self.edit_list("down")).pack(side="left", padx=(0, 6))
         self.count = tk.StringVar()
@@ -609,6 +646,22 @@ class Console:
         self.list_save = self.control(ttk.Button, tools, text="儲存清單", style="Primary.TButton", command=self.save_list)
         self.list_save.pack(side="right")
         self.control(ttk.Button, tools, text="重新載入已儲存清單", command=self.reload_list).pack(side="right", padx=7)
+
+        def fit_cards(_):
+            content = grid.winfo_reqheight()
+            height = max(1, min(content, section.winfo_height() - tools.winfo_reqheight()))
+            if height != int(viewport.cget("height")):
+                viewport.configure(height=height)
+            viewport.configure(scrollregion=(0, 0, grid.winfo_width(), content))
+            if content > height:
+                if not scrollbar.winfo_manager():
+                    scrollbar.grid(row=0, column=1, sticky="ns")
+            elif scrollbar.winfo_manager():
+                scrollbar.grid_remove()
+                viewport.yview_moveto(0)
+
+        section.bind("<Configure>", fit_cards)
+        grid.bind("<Configure>", fit_cards)
         self.render_list()
 
     def select_item(self, index):
@@ -629,8 +682,8 @@ class Console:
                 caption = self.word("未設定")
             selected = index == self.selected
             tile.configure(text=caption, fg=ACCENT if selected else INK if item else MUTED,
-                           bg=TINT if selected else WHITE, activebackground=TINT, wraplength=330,
-                           highlightbackground=ACCENT if selected else LINE, height=2)
+                           bg=TINT if selected else WHITE, activebackground=TINT,
+                           highlightbackground=ACCENT if selected else LINE)
         self.count.set(f"{len(self.items)} / 6")
         self.list_save.configure(state="normal" if self.revision and not ({"watchload", "watchsave"} & self.pending) else "disabled")
 

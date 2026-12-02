@@ -173,7 +173,6 @@ CONSOLE_EN = {
     "boboCoding 控制台": "boboCoding Console",
     "控制台": "Console",
     "總覽": "Overview",
-    "自選清單": "Watchlist",
     "行情來源": "Quote Sources",
     "Kobo 與工具": "Kobo & Agents",
     "儲存語言": "Save language",

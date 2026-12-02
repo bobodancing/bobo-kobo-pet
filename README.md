@@ -30,6 +30,8 @@ For other Kobo models, start with the browser mode. [Device compatibility](docs/
 4. In **Overview**, choose **Local preview**, click **Start service**, then click the **Local preview** button. Add `?demo=1` to the preview URL to try the sample states.
 5. To use your Kobo, connect it and the PC to the same private network. Select **LAN mode** and the appropriate network interface, then start or restart the service. In **Kobo & Agents**, click **Copy pairing URL** and open it in the Kobo's built-in browser.
 
+Open the **boboView** tab in the Windows console to edit the six-symbol watchlist.
+
 ## Connect an AI agent
 
 In **Kobo & Agents**, find your tool and click **Install / repair hooks**. Follow the tool's prompts to reload or approve its hooks. For Codex, review and trust the hooks in its Hooks settings. Click **Send test event** to check the connection, then run a short task from the agent itself. If an agent is waiting for a response, answer on your PC.
