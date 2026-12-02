@@ -32,16 +32,17 @@ enum { NAV_Y = 26, NAV_HEIGHT = 51, TOOLBAR_BOTTOM = 144 };
 enum { ROOM_STATUS_Y = 104, ROOM_DIGITS_Y = 162, ROOM_PROGRESS_Y = 270,
        ROOM_SCENE_Y = 320, ROOM_SCENE_BOTTOM = 696, ROOM_ACTION_Y = 714, ROOM_WAIT_Y = 788 };
 /* Match the byte-aligned scene crop in kobo_room_motion.py. */
-enum { ROOM_MOTION_X = 128, ROOM_MOTION_Y = 416, ROOM_MOTION_WIDTH = 424,
-       ROOM_MOTION_HEIGHT = 224, ROOM_MOTION_FRAMES = 10, ROOM_MOTION_MS = 260,
+enum { ROOM_MOTION_X = 88, ROOM_MOTION_Y = 400, ROOM_MOTION_WIDTH = 536,
+       ROOM_MOTION_HEIGHT = 248, ROOM_MOTION_FRAMES = 10, ROOM_MOTION_MS = 260,
+       FOCUS_OPEN_FRAMES = 12, ROOM_ATLAS_MAX_FRAMES = 14,
        ROOM_MOTION_ROW = ROOM_MOTION_WIDTH / 8,
        ROOM_MOTION_FRAME_BYTES = ROOM_MOTION_ROW * ROOM_MOTION_HEIGHT,
-       ROOM_MOTION_BYTES = ROOM_MOTION_FRAME_BYTES * ROOM_MOTION_FRAMES };
+       ROOM_MOTION_BYTES = ROOM_MOTION_FRAME_BYTES * ROOM_ATLAS_MAX_FRAMES };
 enum { MARKET_FOOTER_Y = 800, MARKET_OFFLINE_X = 320, MARKET_INTERVAL = 60000 };
 /* Match the small atlas generated in boboview.py. The status text starts to its right. */
 enum { MARKET_WALK_LEFT = 24, MARKET_WALK_WIDTH = 48, MARKET_WALK_HEIGHT = 36,
        MARKET_WALK_FRAMES = 6, MARKET_WALK_STRIDE = 8, MARKET_WALK_STEPS = 6,
-       MARKET_WALK_STEP_MS = 300, MARKET_WALK_PAUSE_MS = 3200, MARKET_WALK_FIRST_MS = 1800,
+       MARKET_WALK_STEP_MS = 300, MARKET_WALK_PAUSE_MS = 2000, MARKET_WALK_FIRST_MS = 1800,
        MARKET_WALK_FRAME_BYTES = MARKET_WALK_WIDTH / 8 * MARKET_WALK_HEIGHT,
        MARKET_WALK_BYTES = MARKET_WALK_FRAME_BYTES * MARKET_WALK_FRAMES };
 /* Keep the tall reply bounds in sync with the Windows inline=2 renderer. */
@@ -62,7 +63,7 @@ struct movement {
     enum phase phase;
     int64_t deadline;
 };
-enum bobo_clip { BOBO_NONE, BOBO_ROAM, BOBO_TAP, BOBO_WORK, BOBO_WAIT, BOBO_DONE };
+enum bobo_clip { BOBO_NONE, BOBO_ROAM, BOBO_TAP, BOBO_WORK, BOBO_WAIT, BOBO_DONE, BOBO_EAR, BOBO_KEY, BOBO_GLANCE, BOBO_REST };
 enum { BOBO_FRAMES = 10, BOBO_W = 208, BOBO_H = 184, BOBO_TOP = 128, BOBO_TRAVEL = 56,
        RECENT_COMPLETIONS = 256 };
 struct bobo_box {int left, top, right, bottom;};
@@ -98,7 +99,7 @@ struct toolbar_view {
 
 enum room_scene { ROOM_READY, ROOM_APPROACH, ROOM_OPENING, ROOM_STUDY,
                   ROOM_CLOSING, ROOM_CLOSED, ROOM_STRETCH, ROOM_REST,
-                  ROOM_TAP_GAP, ROOM_TAP_AGAIN, ROOM_BOBO_FINISH, ROOM_BOBO_BREAK };
+                  ROOM_BOBO_FINISH, ROOM_BOBO_BREAK, ROOM_BOBO_FOCUS };
 
 struct room_motion {
     enum room_scene scene;
@@ -126,12 +127,11 @@ struct market_walk {
     uint8_t atlas[MARKET_WALK_BYTES];
 };
 
-static const char *const room_assets[][ROOM_TAP_AGAIN + 1] = {
+static const char *const room_assets[][ROOM_REST + 1] = {
     {"room-ready", "room-approach", "room-opening", "room-study",
      "room-closing", "room-closed", "room-stretch", "room-rest"},
     {"room-bobo-ready", "room-bobo-approach", "room-bobo-opening", "room-bobo-study",
-     "room-bobo-closing", "room-bobo-closed", "room-bobo-stretch", "room-bobo-rest",
-     "room-bobo-study", "room-bobo-opening"},
+     "room-bobo-closing", "room-bobo-closed", "room-bobo-stretch", "room-bobo-rest"},
 };
 
 static void timer_tick(struct pomodoro *timer, int64_t now)
@@ -222,13 +222,15 @@ static enum panel toolbar_control(enum panel panel, struct pomodoro *timer, enum
 
 static int room_has_motion_frames(enum room_scene scene)
 {
-    return scene == ROOM_BOBO_FINISH || scene == ROOM_BOBO_BREAK;
+    return scene >= ROOM_BOBO_FINISH;
 }
 
 static struct room_motion steady_room_motion(int pet, enum timer_stage stage)
 {
     static const enum room_scene scenes[] = {ROOM_READY, ROOM_STUDY, ROOM_REST,
                                              ROOM_CLOSED, ROOM_REST};
+    if (pet && stage == FOCUS)
+        return (struct room_motion){.scene = ROOM_BOBO_FOCUS, .frame = FOCUS_OPEN_FRAMES - 1};
     if (pet && stage == FOCUS_DONE)
         return (struct room_motion){.scene = ROOM_BOBO_FINISH, .frame = ROOM_MOTION_FRAMES - 1};
     if (pet && (stage == BREAK || stage == BREAK_DONE))
@@ -243,36 +245,48 @@ static struct room_motion next_room_motion(int pet, struct room_motion room, str
         return steady_room_motion(pet, view.stage);
     if (old.stage != view.stage) {
         switch (view.stage) {
-        case FOCUS: return (struct room_motion){.scene = ROOM_APPROACH};
+        case FOCUS: return (struct room_motion){.scene = pet ? ROOM_BOBO_FOCUS : ROOM_APPROACH};
         case FOCUS_DONE: return (struct room_motion){.scene = pet ? ROOM_BOBO_FINISH : ROOM_CLOSING};
         case BREAK: return (struct room_motion){.scene = pet ? ROOM_BOBO_BREAK : ROOM_STRETCH};
         default: return steady_room_motion(pet, view.stage);
         }
     }
+    if (old.paused != view.paused)
+        return steady_room_motion(pet, view.stage);
     if (!room.deadline || now < room.deadline)
         return room;
-    if (room_has_motion_frames(room.scene))
-        return (struct room_motion){.scene = room.scene, .frame = room.frame + 1};
+    if (room_has_motion_frames(room.scene)) {
+        int frame = room.frame + 1;
+        if (room.scene == ROOM_BOBO_FOCUS && frame == ROOM_ATLAS_MAX_FRAMES)
+            frame = FOCUS_OPEN_FRAMES - 1;
+        if (room.scene == ROOM_BOBO_BREAK && frame == ROOM_MOTION_FRAMES + 2)
+            frame = ROOM_MOTION_FRAMES - 1;
+        return (struct room_motion){.scene = room.scene, .frame = frame};
+    }
     if (room.scene == ROOM_APPROACH)
         return (struct room_motion){.scene = ROOM_OPENING};
-    if (pet && room.scene == ROOM_OPENING)
-        return (struct room_motion){.scene = ROOM_TAP_GAP};
-    if (room.scene == ROOM_TAP_GAP)
-        return (struct room_motion){.scene = ROOM_TAP_AGAIN};
     return steady_room_motion(pet, view.stage);
 }
 
-static int room_scene_duration(int pet, struct room_motion room)
+static int room_scene_duration(struct room_motion room, struct toolbar_view view, int64_t now)
 {
+    if (view.paused)
+        return 0;
+    static const int opening[] = {220, 230, 230, 240, 250, 250, 240, 260, 400, 280, 260};
     switch (room.scene) {
     case ROOM_APPROACH: return 450;
-    case ROOM_OPENING: return pet ? 330 : 600;
-    case ROOM_TAP_GAP:
-    case ROOM_TAP_AGAIN: return 330;
+    case ROOM_OPENING:
     case ROOM_CLOSING:
     case ROOM_STRETCH: return 600;
-    case ROOM_BOBO_FINISH:
-    case ROOM_BOBO_BREAK: return room.frame < ROOM_MOTION_FRAMES - 1 ? ROOM_MOTION_MS : 0;
+    case ROOM_BOBO_FOCUS:
+        if (room.frame < FOCUS_OPEN_FRAMES - 1)
+            return opening[room.frame];
+        return room.frame == FOCUS_OPEN_FRAMES - 1 ? 5000 + now % 2001 : 260;
+    case ROOM_BOBO_BREAK:
+        if (view.stage != BREAK)
+            return 0;
+        return room.frame == ROOM_MOTION_FRAMES - 1 ? 5000 + now % 3001 : ROOM_MOTION_MS;
+    case ROOM_BOBO_FINISH: return room.frame < ROOM_MOTION_FRAMES - 1 ? ROOM_MOTION_MS : 0;
     default: return 0;
     }
 }
@@ -437,7 +451,7 @@ static int has_english_asset(const char *name)
 }
 
 static int read_pbm(const char *directory, const char *name, uint8_t *bits);
-static int read_room_motion(const char *directory, const char *name, uint8_t *bits);
+static int read_room_motion(const char *directory, const char *name, int frames, uint8_t *bits);
 static int read_market_walk(const char *directory, uint8_t *bits);
 
 static int market_region(const struct screen *screen, const uint8_t *old, const uint8_t *bits,
@@ -588,8 +602,11 @@ static int paint_room_motion(const struct screen *screen, const char *directory,
                              struct room_motion motion, int initial)
 {
     if (motion_atlas->scene != motion.scene) {
-        const char *name = motion.scene == ROOM_BOBO_FINISH ? "room-bobo-finish" : "room-bobo-break";
-        if (read_room_motion(directory, name, motion_atlas->bits) < 0)
+        const char *name = motion.scene == ROOM_BOBO_FINISH ? "room-bobo-finish" :
+                           motion.scene == ROOM_BOBO_BREAK ? "room-bobo-break" : "room-bobo-focus";
+        int frames = motion.scene == ROOM_BOBO_FINISH ? ROOM_MOTION_FRAMES :
+                     motion.scene == ROOM_BOBO_BREAK ? ROOM_MOTION_FRAMES + 2 : ROOM_ATLAS_MAX_FRAMES;
+        if (read_room_motion(directory, name, frames, motion_atlas->bits) < 0)
             return -1;
         motion_atlas->scene = motion.scene;
     }
@@ -759,7 +776,8 @@ static int paint_bobo(const struct screen *screen, const char *directory, struct
                       const struct movement *move, const uint8_t *bits, int entire)
 {
     static const char *const atlases[] = {NULL, "bobo-motion-roam", "bobo-motion-tap",
-                                         "bobo-motion-work", "bobo-motion-wait", "bobo-motion-done"};
+                                         "bobo-motion-work", "bobo-motion-wait", "bobo-motion-done",
+                                         "bobo-motion-ear", "bobo-motion-key", "bobo-motion-glance", "bobo-motion-rest"};
     enum { ROW = WIDTH / 8, W = BOBO_W * 3 / 2, H = BOBO_H * 3 / 2 };
     uint8_t layer[ROW * ROAM_BOTTOM] = {0};
     struct bobo_box box = {WIDTH, ROAM_BOTTOM, 0, 0};
@@ -776,7 +794,7 @@ static int paint_bobo(const struct screen *screen, const char *directory, struct
             uint8_t *row = layer + y * ROW;
             for (int column = 0; column < W; ++column) {
                 int source_x = (move->mirror ? W - 1 - column : column) * 2 / 3;
-                if (bobo->clip == BOBO_WAIT && bobo->hide_calculator &&
+                if ((bobo->clip == BOBO_WAIT || bobo->clip == BOBO_GLANCE) && bobo->hide_calculator &&
                     source_y >= 132 && source_y < 167 && source_x >= 27 && source_x < 63)
                     continue;
                 if (!(source[source_x / 8] & (0x80u >> (source_x % 8))))
@@ -846,9 +864,11 @@ static int read_pbm(const char *directory, const char *name, uint8_t *bits)
     return read_bitmap_asset(directory, name, bits, pbm_header, FRAME_BYTES);
 }
 
-static int read_room_motion(const char *directory, const char *name, uint8_t *bits)
+static int read_room_motion(const char *directory, const char *name, int frames, uint8_t *bits)
 {
-    return read_bitmap_asset(directory, name, bits, "P4\n424 2240\n", ROOM_MOTION_BYTES);
+    char header[32];
+    snprintf(header, sizeof header, "P4\n%d %d\n", ROOM_MOTION_WIDTH, ROOM_MOTION_HEIGHT * frames);
+    return read_bitmap_asset(directory, name, bits, header, ROOM_MOTION_FRAME_BYTES * frames);
 }
 
 static int read_market_walk(const char *directory, uint8_t *bits)
@@ -1274,6 +1294,8 @@ static enum bobo_clip bobo_pose(enum pose pose)
 
 static int bobo_frame_ms(enum bobo_clip clip, int index)
 {
+    if (clip >= BOBO_EAR)
+        return 240;
     static const int holds[][BOBO_FRAMES] = {
         [BOBO_ROAM] = {[3] = 310, [5] = 370, [7] = 520, [8] = 340},
         [BOBO_TAP] = {[2] = 310, [5] = 430},
@@ -1309,9 +1331,9 @@ static void bobo_settle(struct bobo_motion *bobo, enum pose pose)
 
 static int bobo_advance(struct bobo_motion *bobo, struct movement *move, enum pose pose, int64_t now)
 {
-    if (bobo->index == BOBO_FRAMES - 1) {
+    if (bobo->index == (bobo->clip >= BOBO_EAR ? 2 : BOBO_FRAMES - 1)) {
         bobo->deadline = 0;
-        if (bobo->clip == BOBO_TAP && pose != IDLE_POSE) {
+        if (bobo->clip >= BOBO_EAR || (bobo->clip == BOBO_TAP && pose != IDLE_POSE)) {
             bobo_settle(bobo, pose);
             return 1;
         }
@@ -1326,6 +1348,23 @@ static int bobo_advance(struct bobo_motion *bobo, struct movement *move, enum po
     }
     bobo->deadline = now + bobo_frame_ms(bobo->clip, index);
     return 1;
+}
+
+static int bobo_quiet_ms(enum pose pose, int64_t now)
+{
+    int minimum = pose == IDLE_POSE ? 4000 : 5000;
+    int span = pose == IDLE_POSE || pose == WORK_POSE ? 2001 : 3001;
+    return minimum + now % span;
+}
+
+static enum bobo_clip bobo_gesture(enum pose pose, int *idle_ear)
+{
+    if (pose == IDLE_POSE) {
+        enum bobo_clip clip = *idle_ear ? BOBO_EAR : BOBO_ROAM;
+        *idle_ear = !*idle_ear;
+        return clip;
+    }
+    return pose == WORK_POSE ? BOBO_KEY : pose == ATTENTION_POSE ? BOBO_GLANCE : BOBO_REST;
 }
 
 static int remember_completion(char recent[RECENT_COMPLETIONS][17], unsigned *next, const char *id)
@@ -1344,7 +1383,8 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
     int scenario = 1, offline = !demo;
     int64_t last_contact = 0, next_fetch = 0;
     srand((unsigned)milliseconds() ^ (unsigned)getpid());
-    int64_t next_idle = milliseconds() + idle_delay();
+    int64_t next_idle = milliseconds() + (pet ? bobo_quiet_ms(IDLE_POSE, milliseconds()) : idle_delay());
+    int idle_ear = 0;
     static const enum action idle_cycle[] = {WALK, IDLE_BLINK, WALK, EAR_TWITCH};
     size_t idle_index = 0;
     struct movement move = {0};
@@ -1406,7 +1446,7 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                 deadline = motion_deadline;
         }
         if (view.panel != MARKET && view.panel != ROOM && !move.deadline && !bobo.deadline && !showing_work &&
-            (pose == IDLE_POSE || pose == DONE_POSE) &&
+            (pose == IDLE_POSE || pose == DONE_POSE || (pet && (pose == WORK_POSE || pose == ATTENTION_POSE))) &&
             (deadline < 0 || next_idle < deadline))
             deadline = next_idle;
         int64_t now = milliseconds();
@@ -1630,8 +1670,8 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
             if (paint_room(screen, directory, room_atlas, room_layer, pet, &room_motion_atlas,
                            next, scene_changed, view, updated, room_waiting, waiting) < 0)
                 return -1;
-            if (scene_changed) {
-                int duration = room_scene_duration(pet, next);
+            if (scene_changed || view.paused != updated.paused || view.stage != updated.stage) {
+                int duration = room_scene_duration(next, updated, now);
                 next.deadline = duration ? milliseconds() + duration : 0;
                 room = next;
             }
@@ -1651,6 +1691,7 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                 if (pose != ATTENTION_POSE)
                     bobo.hide_calculator = 0;
                 bobo_settle(&bobo, pose);
+                next_idle = now + bobo_quiet_ms(pose, now);
             } else if (motion == JUMP) {
                 bobo_start(&bobo, &move, BOBO_DONE, 0, now);
             } else if (entering_wait) {
@@ -1660,17 +1701,19 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                 bobo_start(&bobo, &move, BOBO_WORK, 0, now);
             } else if (pose != previous_pose) {
                 bobo_settle(&bobo, pose);
-                next_idle = now + idle_delay();
-            } else if (control == PET_TAP && pose != ATTENTION_POSE &&
-                       !(bobo.deadline && bobo.clip == BOBO_DONE)) {
+                next_idle = now + bobo_quiet_ms(pose, now);
+            } else if (control == PET_TAP) {
                 bobo.tap_left = tap_x < WIDTH / 2 + move.x;
                 bobo_start(&bobo, &move, BOBO_TAP, 0, now);
             } else if (bobo.deadline && now >= bobo.deadline) {
+                /* Count the hold on the final drawing toward its quiet interval. */
+                int final_hold = bobo.clip == BOBO_TAP && pose != IDLE_POSE
+                                 ? 0 : bobo_frame_ms(bobo.clip, bobo.index);
                 draw_bobo = bobo_advance(&bobo, &move, pose, now);
                 if (!bobo.deadline)
-                    next_idle = now + idle_delay();
-            } else if (!bobo.deadline && (pose == IDLE_POSE || pose == DONE_POSE) && now >= next_idle) {
-                bobo_start(&bobo, &move, BOBO_ROAM, 0, now);
+                    next_idle = now - final_hold + bobo_quiet_ms(pose, now);
+            } else if (!bobo.deadline && bobo_pose(pose) != BOBO_NONE && now >= next_idle) {
+                bobo_start(&bobo, &move, bobo_gesture(pose, &idle_ear), 0, now);
             } else {
                 draw_bobo = 0;
             }

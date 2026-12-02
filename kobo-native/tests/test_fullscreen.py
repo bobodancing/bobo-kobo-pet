@@ -52,8 +52,8 @@ const {instance} = await WebAssembly.instantiate(bytes, {env: {
         const path = "kobo-native/fullscreen/" + prefix + variant + (english && needsEnglish ? "-en" : "") + ".pbm";
         if (!cache.has(path)) {
             const data = fs.readFileSync(path);
-            const roomMotion = /^room-bobo-(finish|break)$/.test(variant);
-            const [width, height] = roomMotion ? [424, 2240] :
+            const roomMotion = {"room-bobo-finish": 10, "room-bobo-break": 12, "room-bobo-focus": 14}[variant];
+            const [width, height] = roomMotion ? [536, 248 * roomMotion] :
                 variant === "boboview-walk" ? [48, 216] : [632, 840];
             const header = "P4\n" + width + " " + height + "\n";
             const payloadLength = width / 8 * height;

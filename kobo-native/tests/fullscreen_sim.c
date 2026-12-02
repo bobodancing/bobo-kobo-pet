@@ -145,9 +145,10 @@ static int read_pbm(const char *directory,const char *name,uint8_t *bits)
     }
     return asset(-1,name,bits);
 }
-static int read_room_motion(const char *directory,const char *name,uint8_t *bits)
+static int read_room_motion(const char *directory,const char *name,int frames,uint8_t *bits)
 {
     (void)directory;
+    (void)frames;
     return asset(-1,name,bits);
 }
 static int read_market_walk(const char *directory,uint8_t *bits)
@@ -362,6 +363,34 @@ static void check_room(const char *scene,int strip,int minutes,int progress,int 
         fill_tile(expected,128+index*80,276,56,19,0xff);
     if (wait)
         copy_tile(expected,room_tiles,424,788,456,0,176,44);
+    const char *pulse = strip == 1 && motion_frame < 0 && !strcmp(scene,"room-bobo-study") ?
+                        "room-bobo-focus" : strip == 4 && motion_frame == 9 ? "room-bobo-break" : NULL;
+    if (pulse) {
+        int first = strip == 1 ? 11 : 9;
+        static uint8_t animation[ROOM_MOTION_BYTES];
+        CHECK(asset(-1,pulse,animation)==0);
+        int matched=0;
+        for (int frame=first; frame<first+3; ++frame) {
+            int valid=1;
+            const uint8_t *bits=animation+frame*ROOM_MOTION_FRAME_BYTES;
+            for (int y=0; y<ROOM_MOTION_HEIGHT && valid; ++y)
+                for (int x=0; x<ROOM_MOTION_WIDTH; ++x) {
+                    int ink=bits[y*ROOM_MOTION_ROW+x/8]&(128u>>(x%8));
+                    if (pixels[2*(ROOM_MOTION_Y+y)][2*(ROOM_MOTION_X+x)]!=(ink?0xff000000u:0xffffffffu)) {
+                        valid=0;
+                        break;
+                    }
+                }
+            if (valid) {
+                for (int y=0;y<ROOM_MOTION_HEIGHT;++y)
+                    memcpy(expected+(ROOM_MOTION_Y+y)*(WIDTH/8)+ROOM_MOTION_X/8,
+                           bits+y*ROOM_MOTION_ROW,ROOM_MOTION_ROW);
+                matched=1;
+                break;
+            }
+        }
+        CHECK(matched);
+    }
     check_pixels(expected,0,HEIGHT);
 }
 
@@ -387,11 +416,18 @@ struct action_event {
 static const struct action_event live[] = {
     TAP(1200,61,50),
     ROOM_VIEW(1240,0,25,0,0,"room-bobo-ready",FULL|DESK),TAP(1300,100,741),
-    ROOM_VIEW(1400,1,25,0,0,"room-bobo-approach",SCENE|STATUS|ACTIONS),
-    ROOM_VIEW(1810,1,25,0,0,"room-bobo-opening",SCENE),
-    ROOM_VIEW(2110,1,25,0,0,"room-bobo-study",SCENE),
-    ROOM_VIEW(2450,1,25,0,0,"room-bobo-opening",SCENE),
-    ROOM_VIEW(2800,1,25,0,0,"room-bobo-study",SCENE),
+    ROOM_MOTION_VIEW(1310,1,25,0,0,"room-bobo-focus",0,STATUS|ACTIONS),
+    ROOM_MOTION_VIEW(1530,1,25,0,0,"room-bobo-focus",1,SCENE),
+    ROOM_MOTION_VIEW(1760,1,25,0,0,"room-bobo-focus",2,SCENE),
+    ROOM_MOTION_VIEW(1990,1,25,0,0,"room-bobo-focus",3,SCENE),
+    ROOM_MOTION_VIEW(2230,1,25,0,0,"room-bobo-focus",4,SCENE),
+    ROOM_MOTION_VIEW(2480,1,25,0,0,"room-bobo-focus",5,SCENE),
+    ROOM_MOTION_VIEW(2730,1,25,0,0,"room-bobo-focus",6,SCENE),
+    ROOM_MOTION_VIEW(2970,1,25,0,0,"room-bobo-focus",7,SCENE),
+    ROOM_MOTION_VIEW(3230,1,25,0,0,"room-bobo-focus",8,SCENE),
+    ROOM_MOTION_VIEW(3630,1,25,0,0,"room-bobo-focus",9,SCENE),
+    ROOM_MOTION_VIEW(3910,1,25,0,0,"room-bobo-focus",10,SCENE),
+    ROOM_MOTION_VIEW(4170,1,25,0,0,"room-bobo-focus",11,SCENE),
     ROOM_VIEW(5500,1,25,0,0,"room-bobo-study",0),
     ROOM_VIEW(6500,1,25,0,1,"room-bobo-study",WAIT),
     ROOM_VIEW(9000,1,25,0,0,"room-bobo-study",WAIT),
@@ -440,11 +476,12 @@ static const struct action_event live[] = {
     ROOM_MOTION_VIEW(1906700,4,5,5,1,"room-bobo-break",9,FULL),
     ROOM_MOTION_VIEW(2203900,4,1,5,0,"room-bobo-break",9,DIGITS|WAIT),
     ROOM_MOTION_VIEW(2204200,6,0,5,0,"room-bobo-break",9,DIGITS|STATUS|ACTIONS),
-    TAP(2205000,100,741),ROOM_VIEW(2205100,1,25,0,0,"room-bobo-approach",SCENE|STATUS|ACTIONS|DIGITS|PROGRESS),
-    ROOM_VIEW(2205510,1,25,0,0,"room-bobo-opening",SCENE),
-    ROOM_VIEW(2205830,1,25,0,0,"room-bobo-study",SCENE),
-    ROOM_VIEW(2206170,1,25,0,0,"room-bobo-opening",SCENE),
-    ROOM_VIEW(2206520,1,25,0,0,"room-bobo-study",SCENE),
+    TAP(2205000,100,741),
+    ROOM_MOTION_VIEW(2205100,1,25,0,0,"room-bobo-focus",0,SCENE|STATUS|ACTIONS|DIGITS|PROGRESS),
+    ROOM_MOTION_VIEW(2205510,1,25,0,0,"room-bobo-focus",2,SCENE),
+    ROOM_MOTION_VIEW(2205830,1,25,0,0,"room-bobo-focus",3,SCENE),
+    ROOM_MOTION_VIEW(2206170,1,25,0,0,"room-bobo-focus",4,SCENE),
+    ROOM_MOTION_VIEW(2206520,1,25,0,0,"room-bobo-focus",6,SCENE),
     TAP(2206600,440,741),ROOM_VIEW(2206750,0,25,0,0,"room-bobo-ready",SCENE|STATUS|ACTIONS),
     TAP(2206900,100,741),
     ROOM_MOTION_VIEW(3706940,3,0,5,0,"room-bobo-finish",0,-1),
@@ -462,7 +499,7 @@ static const struct action_event demo_events[] = {
     TAP(1900,350,797),DESK_VIEW(1950,CLOSED,3,1,NULL,"waiting_approval"),
     TAP(2000,500,797),DESK_VIEW(2550,CLOSED,4,1,NULL,"done"),
     TAP(2650,61,50),TAP(2700,100,741),
-    ROOM_VIEW(2750,1,25,0,0,"room-bobo-approach",-1),
+    ROOM_MOTION_VIEW(2750,1,25,0,0,"room-bobo-focus",0,-1),
     TAP(2800,92,50),DESK_VIEW(2950,CLOSED,4,1,NULL,"done"),
     TAP(3100,550,50)
 };
@@ -490,12 +527,12 @@ static const struct action_event default_pet_events[] = {
      .walk_x=xx,.walk_frame=frame,.walk_direction=direction,.walk_refreshes=refreshes}
 static const struct action_event market_events[] = {
     TAP(1200,61,50),TAP(1300,100,741),
-    ROOM_VIEW(2450,1,25,0,0,"room-bobo-opening",-1),
+    ROOM_MOTION_VIEW(2450,1,25,0,0,"room-bobo-focus",4,-1),
     TAP(2600,92,50),TAP(2800,134,50),
     MARKET_VIEW(2810,"boboview-empty",0,0,0,0),
     MARKET_VIEW(2890,"boboview-demo",0,0,6,1),
-    MARKET_WALK_VIEW(62790,"boboview-demo",0,0,56,4,1,-1),
-    MARKET_WALK_VIEW(63000,"boboview-demo",1,1,64,5,1,1),
+    MARKET_WALK_VIEW(62790,"boboview-demo",0,0,232,2,1,-1),
+    MARKET_WALK_VIEW(63100,"boboview-demo",1,1,240,3,1,1),
     MARKET_VIEW(123000,"boboview-demo",1,1,0,1),
     MARKET_VIEW(183000,"boboview-demo",1,0,0,1),
     MARKET_VIEW(243000,"boboview-demo",1,0,0,0),
@@ -510,8 +547,10 @@ static const struct action_event market_demo_events[] = {
     MARKET_WALK_VIEW(3015,"boboview-demo",0,0,32,1,1,1),
     MARKET_WALK_VIEW(3350,"boboview-demo",0,0,40,2,1,1),
     MARKET_WALK_VIEW(4860,"boboview-demo",0,0,72,0,1,5),
-    MARKET_WALK_VIEW(28350,"boboview-demo",0,0,272,0,1,30),
-    MARKET_WALK_VIEW(31540,"boboview-demo",0,0,264,1,-1,1),
+    MARKET_WALK_VIEW(6790,"boboview-demo",0,0,72,0,1,0),
+    MARKET_WALK_VIEW(6810,"boboview-demo",0,0,80,1,1,1),
+    MARKET_WALK_VIEW(28350,"boboview-demo",0,0,216,1,-1,37),
+    MARKET_WALK_VIEW(31540,"boboview-demo",0,0,176,0,-1,6),
     TAP(31600,530,52),BOBO_VIEW(31650,2,"work",9,0,0,0,"working"),
     TAP(31700,550,50)
 };
@@ -549,30 +588,30 @@ static const struct action_event note_events[] = {
 
 static const struct action_event bobo_events[] = {
     BOBO_VIEW(1250,1,"roam",9,0,0,0,"idle"),
-    BOBO_VIEW(9040,1,"roam",1,-8,0,0,"idle"),TAP(9090,355,269),
-    BOBO_VIEW(9130,1,"tap",0,-8,0,0,"idle"),BOBO_VIEW(9950,1,"tap",3,-8,1,0,"idle"),
-    BOBO_VIEW(11940,1,"tap",9,-8,1,0,"idle"),
-    BOBO_VIEW(18675,1,"roam",2,-24,0,0,"idle"),
-    BOBO_VIEW(18740,3,"wait",4,-24,0,1,"waiting_approval"),
-    BOBO_VIEW(20440,3,"wait",9,-24,0,1,"waiting_approval"),
-    BOBO_VIEW(21300,1,"roam",9,-24,0,0,"idle"),
-    BOBO_VIEW(23770,2,"work",0,-24,0,0,"working"),
-    BOBO_VIEW(24650,2,"work",3,-24,0,0,"working"),
-    BOBO_VIEW(26270,2,"work",9,-24,0,0,"working"),
-    BOBO_VIEW(27750,2,"work",9,-24,0,0,"working"),
-    BOBO_VIEW(28750,3,"wait",0,-24,0,0,"waiting_approval"),
-    BOBO_VIEW(31800,3,"wait",9,-24,0,0,"waiting_approval"),
-    BOBO_VIEW(33750,2,"work",9,-24,0,0,"working"),
-    BOBO_VIEW(36260,4,"done",0,-24,0,0,"done"),
-    BOBO_VIEW(37580,4,"done",5,-24,0,0,"done"),
-    BOBO_VIEW(38780,4,"done",8,-24,0,0,"done"),
-    BOBO_VIEW(39700,4,"done",9,-24,0,0,"done"),
-    BOBO_VIEW(41270,4,"done",0,-24,0,0,"done"),
-    BOBO_VIEW(44500,4,"done",9,-24,0,0,"done"),
-    BOBO_VIEW(46300,4,"done",9,-24,0,0,"done"),
+    BOBO_VIEW(6730,1,"roam",1,8,1,0,"idle"),TAP(6780,355,269),
+    BOBO_VIEW(6820,1,"tap",0,8,1,0,"idle"),BOBO_VIEW(7640,1,"tap",3,8,1,0,"idle"),
+    BOBO_VIEW(9630,1,"tap",9,8,1,0,"idle"),
+    BOBO_VIEW(18675,1,"roam",9,8,1,0,"idle"),
+    BOBO_VIEW(18740,3,"wait",4,8,1,1,"waiting_approval"),
+    BOBO_VIEW(20440,3,"wait",9,8,1,1,"waiting_approval"),
+    BOBO_VIEW(21300,1,"roam",9,8,1,0,"idle"),
+    BOBO_VIEW(23770,2,"work",0,8,1,0,"working"),
+    BOBO_VIEW(24650,2,"work",3,8,1,0,"working"),
+    BOBO_VIEW(26270,2,"work",9,8,1,0,"working"),
+    BOBO_VIEW(27750,2,"work",9,8,1,0,"working"),
+    BOBO_VIEW(28750,3,"wait",0,8,1,0,"waiting_approval"),
+    BOBO_VIEW(31800,3,"wait",9,8,1,0,"waiting_approval"),
+    BOBO_VIEW(33750,2,"work",9,8,1,0,"working"),
+    BOBO_VIEW(36260,4,"done",0,8,1,0,"done"),
+    BOBO_VIEW(37580,4,"done",5,8,1,0,"done"),
+    BOBO_VIEW(38780,4,"done",8,8,1,0,"done"),
+    BOBO_VIEW(39700,4,"done",9,8,1,0,"done"),
+    BOBO_VIEW(41270,4,"done",0,8,1,0,"done"),
+    BOBO_VIEW(44500,4,"done",9,8,1,0,"done"),
+    BOBO_VIEW(46300,4,"done",9,8,1,0,"done"),
     TAP(46600,61,50),
     ROOM_VIEW(46630,0,25,0,0,"room-bobo-ready",FULL),TAP(46700,92,50),
-    BOBO_VIEW(46740,4,"done",9,-24,0,0,"done"),TAP(46800,550,50)
+    BOBO_VIEW(46740,4,"done",9,8,1,0,"done"),TAP(46800,550,50)
 };
 
 static void check_bobo(const struct action_event *event)
@@ -676,12 +715,17 @@ static int poll(struct pollfd *readers,unsigned count,int timeout)
     clock_now=e->at;
     ++event_index;
     if (e->x<0) {
-        if (e->region_mask>=0 && regions!=e->region_mask)
+        int observed=regions;
+        int recurring=e->pan==ROOM && ((e->strip==1 && !e->sprite && !strcmp(e->body,"room-bobo-study")) ||
+                       (e->strip==4 && e->sprite==10));
+        if (recurring && !(e->region_mask&SCENE))
+            observed &= ~SCENE;
+        if (e->region_mask>=0 && observed!=e->region_mask)
             failure((int)(1000000000+clock_now*256+regions));
         if (e->pan==ROOM) {
             check_room(e->body,e->strip,e->minutes,e->progress,e->wait,e->sprite-1);
-            if (e->sprite && e->region_mask>=0)
-                CHECK(motion_refreshes==!!(e->region_mask&SCENE));
+            if (e->sprite && !recurring && e->region_mask>=0)
+                CHECK(e->region_mask&SCENE ? motion_refreshes >= 1 : motion_refreshes == 0);
         } else if (e->pan==MARKET) {
             check_market(e);
         } else if (e->sprite==3) {
@@ -777,10 +821,72 @@ static void test_time(void)
     CHECK(toolbar_control(ROOM,&timer,END_TIMER,2200001)==ROOM);
     CHECK(timer.stage==TIMER_OFF);
 }
+static void test_motion_rhythm(void)
+{
+    struct pomodoro timer = {0};
+    const int64_t start = 1000;
+    struct toolbar_view idle = toolbar_view(ROOM,&timer,start);
+    timer_action(&timer,START_FOCUS,start);
+    CHECK(timer.deadline==start+25*MINUTE);
+    struct toolbar_view focus = toolbar_view(ROOM,&timer,start);
+    struct room_motion room = next_room_motion(1,(struct room_motion){0},idle,focus,start);
+    int64_t at = start;
+    for (int frame=0;frame<12;++frame) {
+        CHECK(room.scene==ROOM_BOBO_FOCUS && room.frame==frame);
+        room.deadline=at+room_scene_duration(room,focus,at);
+        CHECK(next_room_motion(1,room,focus,focus,room.deadline-1).frame==frame);
+        if (frame==11)
+            break;
+        at=room.deadline;
+        room=next_room_motion(1,room,focus,focus,at);
+    }
+    CHECK(at-start>=2700 && at-start<=3100);
+    CHECK(room.deadline-at>=5000 && room.deadline-at<=7000);
+    room=next_room_motion(1,room,focus,focus,room.deadline);
+    CHECK(room.frame==12);
+    timer_action(&timer,PAUSE_TIMER,at+100);
+    struct toolbar_view paused=toolbar_view(ROOM,&timer,at+100);
+    room=next_room_motion(1,room,focus,paused,at+100);
+    CHECK(room.frame==11 && room_scene_duration(room,paused,at+100)==0);
+    struct toolbar_view outside=paused;
+    outside.panel=CLOSED;
+    CHECK(next_room_motion(1,room,outside,paused,at+200).frame==11);
+    timer_action(&timer,RESUME_TIMER,at+300);
+    focus=toolbar_view(ROOM,&timer,at+300);
+    CHECK(next_room_motion(1,room,paused,focus,at+300).frame==11);
+    for (int64_t sample=0;sample<=10000;sample+=23) {
+        CHECK(bobo_quiet_ms(IDLE_POSE,sample)>=4000 && bobo_quiet_ms(IDLE_POSE,sample)<=6000);
+        CHECK(bobo_quiet_ms(WORK_POSE,sample)>=5000 && bobo_quiet_ms(WORK_POSE,sample)<=7000);
+        CHECK(bobo_quiet_ms(ATTENTION_POSE,sample)>=5000 && bobo_quiet_ms(ATTENTION_POSE,sample)<=8000);
+        CHECK(bobo_quiet_ms(DONE_POSE,sample)>=5000 && bobo_quiet_ms(DONE_POSE,sample)<=8000);
+        int rest=room_scene_duration(steady_room_motion(1,BREAK),(struct toolbar_view){.stage=BREAK},sample);
+        CHECK(rest>=5000 && rest<=8000);
+    }
+    int idle_ear=0;
+    CHECK(bobo_gesture(IDLE_POSE,&idle_ear)==BOBO_ROAM);
+    CHECK(bobo_gesture(IDLE_POSE,&idle_ear)==BOBO_EAR);
+    CHECK(bobo_gesture(IDLE_POSE,&idle_ear)==BOBO_ROAM);
+    enum pose poses[]={WORK_POSE,ATTENTION_POSE,DONE_POSE};
+    enum bobo_clip gestures[]={BOBO_KEY,BOBO_GLANCE,BOBO_REST};
+    for (int i=0;i<3;++i) {
+        struct bobo_motion bobo={0};
+        struct movement move={.x=8,.mirror=1};
+        CHECK(bobo_gesture(poses[i],&idle_ear)==gestures[i]);
+        bobo_start(&bobo,&move,gestures[i],0,start);
+        for (int frame=1;frame<=2;++frame) {
+            CHECK(bobo_advance(&bobo,&move,poses[i],bobo.deadline));
+            CHECK(bobo.index==frame && bobo.clip==gestures[i]);
+        }
+        CHECK(bobo_advance(&bobo,&move,poses[i],bobo.deadline));
+        CHECK(!bobo.deadline && bobo.clip==bobo_pose(poses[i]) && move.x==8 && move.mirror);
+    }
+}
+
 EXPORT(test) int test(int demo,int rotate,int english)
 {
     english_assets=english;
     test_time();
+    test_motion_rhythm();
     clock_now=demo==5?1200:1000;
     rotation=rotate;
     regions=motion_refreshes=0;

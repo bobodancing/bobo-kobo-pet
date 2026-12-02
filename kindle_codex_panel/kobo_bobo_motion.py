@@ -1,4 +1,4 @@
-"""Build the five monochrome motion atlases from the original Bobo pixel art."""
+"""Build the monochrome desk animations from the original Bobo pixel art."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -9,7 +9,7 @@ from .kobo_ui import ROOT
 
 TILE = (208, 184)
 CROP = (20, 0, 228, 184)
-MOTIONS = ("roam", "tap", "work", "wait", "done")
+MOTIONS = ("roam", "tap", "work", "wait", "done", "ear", "key", "glance", "rest")
 BOBO_MOTION_ASSETS = tuple(f"bobo-motion-{name}.pbm" for name in MOTIONS)
 
 # Transform a complete source pose. Offsets are measured in source pixels.
@@ -76,6 +76,15 @@ POSES = {
         ("坐定", "idle", dict(seat=6, prop=47)),
     ),
 }
+
+for gesture, base, change in (
+    ("ear", "roam", {"ear": 3}),
+    ("key", "work", {"dip": 4, "key": True}),
+    ("glance", "wait", {"dip": -3, "ear": 2}),
+    ("rest", "done", {"ear": 3}),
+):
+    label, pose, shape = POSES[base][-1]
+    POSES[gesture] = ((label, pose, shape), (gesture, pose, {**shape, **change}), (label, pose, shape))
 
 
 def _weight(value):
@@ -188,9 +197,8 @@ def motion_frames():
             mono = Image.new("L", TILE, 255)
             mono.paste(_sprite_luminance(tile, PETS[1]), mask=tile.getchannel("A"))
             frames.append((label, _monochrome(mono)))
-        if len(frames) != 10 or any(not ImageChops.logical_xor(a[1], b[1]).getbbox()
-                                   for a, b in zip(frames, frames[1:])):
-            raise ValueError(f"{name}: expected ten distinct consecutive frames")
+        if any(not ImageChops.logical_xor(a[1], b[1]).getbbox() for a, b in zip(frames, frames[1:])):
+            raise ValueError(f"{name}: expected distinct consecutive frames")
         yield name, frames
 
 
@@ -208,9 +216,10 @@ def build_motion_atlases(destination):
 def write_contact_sheet(destination):
     from PIL import Image, ImageDraw
 
-    names = ("散步與嗅聞", "被點到", "開始工作", "等待回答", "工作完成")
+    names = ("散步與嗅聞", "被點到", "開始工作", "等待回答", "工作完成",
+             "抖耳", "輕按", "抬眼", "放鬆")
     width, height = 216, 231
-    sheet = Image.new("RGB", (width * 10 + 24, height * 5 + 20), "white")
+    sheet = Image.new("RGB", (width * 10 + 24, height * len(names) + 20), "white")
     ink = ImageDraw.Draw(sheet)
     for line, ((_, frames), title) in enumerate(zip(motion_frames(), names)):
         top = line * height + 10

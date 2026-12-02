@@ -51,6 +51,8 @@ If the Kobo shows Antigravity as **Working** and the quota bars are missing, che
 3. In **Kobo & Agents**, choose **Install / pair via USB** and confirm the device. If you're upgrading a Kobo that is already paired, run [install-kobo.cmd](install-kobo.cmd) and enter `0` to keep its pairing.
 4. Safely eject your Kobo. Restart it if the entry hasn't appeared, then open **NickelMenu → 桌上寵物** from the Kobo home screen. The stopwatch opens the Pomodoro timer, the line chart opens boboView, and the door icon exits.
 
+Starting a focus session plays a 12-frame opening as the timer starts. Bobo taps the calculator during focus and breathes gently during breaks. The desk pet and boboView also move more often.
+
 For the bilingual update, install the new native package over USB once. Afterward, save **繁體中文** or **English** in the Windows console. The console switches immediately and the web page switches on refresh. The native app switches the next time it opens while connected to Windows. Offline launches use the last applied language. A running Pomodoro keeps counting in its current language.
 
 ## More information
