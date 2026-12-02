@@ -40,16 +40,16 @@ POSES = {
         ("安靜坐定", "idle", dict(seat=6, tail=-2)),
     ),
     "work": (
-        ("注意計算機", "idle", dict(ear=5, prop=28)),
-        ("向前靠近", "walk", dict(lean=-6, front=-3, prop=28)),
-        ("伸爪", "idle", dict(lean=-3, prop=28, paw=(64, 138))),
-        ("勾住外框", "idle", dict(lean=-3, prop=33, paw=(57, 145))),
-        ("拉近", "idle", dict(dip=4, prop=41, paw=(65, 145))),
-        ("放穩", "idle", dict(dip=6, prop=47, paw=(70, 144))),
-        ("抬爪", "idle", dict(dip=4, prop=47, paw=(68, 135))),
-        ("壓下按鍵", "idle", dict(dip=8, prop=47, paw=(66, 150), key=True)),
-        ("鬆開按鍵", "idle", dict(dip=5, prop=47, paw=(70, 140))),
-        ("專心工作", "idle", dict(dip=6, prop=47, paw=(78, 145))),
+        ("注意計算機", "idle", dict(ear=5, prop=30)),
+        ("向前靠近", "walk", dict(lean=-6, front=-3, prop=30)),
+        ("短爪搭住", "work", dict(dip=2, offset=-6)),
+        ("拉近外框", "work", dict(dip=5, offset=-2)),
+        ("靠近身前", "work", dict(dip=4, offset=5)),
+        ("放穩", "work", dict(dip=2, offset=10)),
+        ("第一次按鍵", "work", dict(dip=6, offset=10, key=True)),
+        ("鬆開按鍵", "work", dict(dip=1, offset=10)),
+        ("第二次按鍵", "work", dict(dip=8, offset=10, key=True)),
+        ("專心工作", "work", dict(offset=10)),
     ),
     "wait": (
         ("爪子還在旁邊", "idle", dict(dip=6, prop=47, paw=(78, 145))),
@@ -146,6 +146,7 @@ def _calculator(pressed):
 def motion_frames():
     from PIL import Image, ImageDraw, ImageChops
 
+    work_keypad = _original("work").crop((36, 128, 68, 164))
     for name in MOTIONS:
         frames = []
         for label, art, details in POSES[name]:
@@ -154,12 +155,24 @@ def motion_frames():
             prop = knobs.pop("prop", None)
             paw = knobs.pop("paw", None)
             key = knobs.pop("key", False)
+            offset = knobs.pop("offset", 9 if art == "celebrate" else 0)
             body = _deform(art, **knobs)
+            if art == "work":
+                # The focus room uses this complete pose so the short paw stays attached.
+                body = body.copy()
+                ink = ImageDraw.Draw(body)
+                if key:
+                    ink.rectangle((44, 146, 49, 150), fill="black")
+                else:
+                    ink.rectangle((33, 108, 58, 126), fill=(0, 0, 0, 0))
             tile = Image.new("RGBA", (256, 184))
             if prop is not None:
-                tile.alpha_composite(_calculator(key), (prop, 132))
+                if name == "work":
+                    tile.alpha_composite(work_keypad, (prop, 142))
+                else:
+                    tile.alpha_composite(_calculator(key), (prop, 132))
             # When holding the report, the body leans back from the parked calculator.
-            tile.alpha_composite(body, (9 if art == "celebrate" else 0, 14 - jump))
+            tile.alpha_composite(body, (offset, 14 - jump))
             if paw:
                 ink = ImageDraw.Draw(tile)
                 x, y = paw

@@ -322,6 +322,7 @@ def make_handler(
     windows_status: Optional[dict] = None,
     desk_note: Optional[Callable[[], str]] = None,
     language_preference: Optional[Callable[[], str]] = None,
+    usage=None,
 ):
     def language():
         return language_code(language_preference()) if language_preference is not None else ZH
@@ -572,6 +573,7 @@ def make_handler(
                         desk_note=desk_note if inline and not compact else None,
                         note_toggle=note_toggle,
                         language=locale,
+                        usage=usage.read if usage is not None and inline and not compact else None,
                     )
                     if asset_name == "status.json":
                         self._send(HTTPStatus.OK, payload, "application/json; charset=utf-8")
@@ -900,6 +902,8 @@ def make_handler(
                 except Exception:
                     # Name enrichment is best effort and must never block Hooks.
                     pass
+            if usage is not None:
+                usage.event(event)
             body = json.dumps(
                 {"ok": True, "revision": snapshot.revision}, separators=(",", ":")
             ).encode("utf-8")
@@ -933,6 +937,7 @@ def build_server(
     windows_status: Optional[dict] = None,
     desk_note: Optional[Callable[[], str]] = None,
     language_preference: Optional[Callable[[], str]] = None,
+    usage=None,
 ) -> ThreadingHTTPServer:
     server = PanelHTTPServer(
         (host, port),
@@ -949,6 +954,7 @@ def build_server(
             windows_status=windows_status,
             desk_note=desk_note,
             language_preference=language_preference,
+            usage=usage,
         ),
     )
     server.daemon_threads = True
@@ -981,6 +987,7 @@ def main(
     windows_status: Optional[dict] = None,
     desk_note: Optional[Callable[[], str]] = None,
     language_preference: Optional[Callable[[], str]] = None,
+    usage=None,
 ) -> int:
     parser = argparse.ArgumentParser(description="Run the Kindle Codex Panel service")
     parser.add_argument("--host", default="127.0.0.1", help="listen address; use 0.0.0.0 for trusted LAN")
@@ -1083,6 +1090,7 @@ def main(
         windows_status=windows_status,
         desk_note=desk_note,
         language_preference=language_preference,
+        usage=usage,
     )
     poller = None
     responder = None
@@ -1117,6 +1125,8 @@ def main(
         if thread_poller is not None:
             thread_poller.start()
     try:
+        if usage is not None:
+            usage.start()
         if watchlist is not None:
             watchlist.start()
         if on_ready is None:
@@ -1130,6 +1140,8 @@ def main(
         pass
     finally:
         server.server_close()
+        if usage is not None:
+            usage.stop()
         if watchlist is not None:
             watchlist.stop()
         if poller is not None:

@@ -140,7 +140,18 @@ class Service:
         with self.lock:
             if self.process is not None:
                 if self.process.poll() is None:
-                    self.process.terminate()
+                    if os.name == "nt":
+                        # The quota readers are children of this owned service, not of the console.
+                        try:
+                            subprocess.run(
+                                ["taskkill.exe", "/PID", str(self.process.pid), "/T", "/F"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=4,
+                            )
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                    if self.process.poll() is None:
+                        self.process.terminate()
                     self.process.wait(timeout=5)
                 marker = self.directory / f"service-{self.port}.running"
                 try:

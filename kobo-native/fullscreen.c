@@ -51,6 +51,7 @@ enum { REPLY_LEFT = 48, REPLY_RIGHT = 584, REPLY_BOTTOM = 785, REPLY_RAIL_X = 55
 enum { NOTE_HIT_LEFT = 519, NOTE_HIT_RIGHT = 589, NOTE_HIT_TOP = 468, NOTE_HIT_BOTTOM = 525,
        NOTE_BOX_TOP = 480, NOTE_BOX_BOTTOM = 788, NOTE_FOOTER_TOP = 808 };
 enum note_view { NO_NOTE, NOTE_AVAILABLE, NOTE_VISIBLE };
+enum { USAGE_LEFT = 160, USAGE_TOP = 480, USAGE_RIGHT = 568, USAGE_BOTTOM = 518 };
 struct reply_page {char id[17]; int page, count, top; enum note_view note;};
 enum pose { OTHER_POSE, IDLE_POSE, WORK_POSE, ATTENTION_POSE, FAILED_POSE, DONE_POSE };
 enum motion { NO_MOTION, BLINK, NOD, JUMP };
@@ -466,6 +467,22 @@ static int paint_note_view(const struct screen *screen, const uint8_t *old, cons
     if (market_region(screen, old, frame, REPLY_LEFT, NOTE_BOX_TOP, REPLY_RIGHT, NOTE_BOX_BOTTOM) < 0)
         return -1;
     return market_region(screen, old, frame, 32, NOTE_FOOTER_TOP, 600, HEIGHT);
+}
+
+static int paint_usage_only(const struct screen *screen, const uint8_t *old, const uint8_t *frame)
+{
+    enum { ROW = WIDTH / 8 };
+    if (memcmp(old, frame, USAGE_TOP * ROW) ||
+        memcmp(old + USAGE_BOTTOM * ROW, frame + USAGE_BOTTOM * ROW, (HEIGHT - USAGE_BOTTOM) * ROW))
+        return 0;
+    for (int y = USAGE_TOP; y < USAGE_BOTTOM; ++y) {
+        int row = y * ROW;
+        if (memcmp(old + row, frame + row, USAGE_LEFT / 8) ||
+            memcmp(old + row + USAGE_RIGHT / 8, frame + row + USAGE_RIGHT / 8,
+                   (WIDTH - USAGE_RIGHT) / 8))
+            return 0;
+    }
+    return market_region(screen, old, frame, USAGE_LEFT, USAGE_TOP, USAGE_RIGHT, USAGE_BOTTOM) < 0 ? -1 : 1;
 }
 
 static int paint_market_walk(const struct screen *screen, const struct market_walk *walk,
@@ -1565,13 +1582,20 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                                 !memcmp(bits, frame, NOTE_BOX_TOP * (WIDTH / 8));
                             if (note_changed && paint_note_view(screen, bits, frame) < 0)
                                 return -1;
+                            int usage_only = 0;
+                            fetched = memcmp(bits, frame, FRAME_BYTES) != 0;
+                            if (fetched && panel == CLOSED && !returning && !offline &&
+                                pose == WORK_POSE && received_pose == WORK_POSE) {
+                                usage_only = paint_usage_only(screen, bits, frame);
+                                if (usage_only < 0)
+                                    return -1;
+                            }
                             pose = received_pose;
                             reply = incoming;
                             memcpy(etag, pet_fetch.etag, ETAG_BYTES);
-                            fetched = memcmp(bits, frame, FRAME_BYTES) != 0;
                             if (fetched)
                                 memcpy(bits, frame, FRAME_BYTES);
-                            if (note_changed)
+                            if (note_changed || usage_only)
                                 fetched = 0;
                         }
                     }

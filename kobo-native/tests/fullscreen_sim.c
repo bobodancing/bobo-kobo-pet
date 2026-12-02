@@ -71,11 +71,18 @@ static int64_t market_ready_at;
 static int64_t bobo_ready_at;
 static int bobo_test, bobo_revision;
 static int reply_test, reply_refreshes, note_test, note_refreshes;
+static int usage_refreshes, dialog_refreshes;
 static int refresh_region(const struct screen *screen,int full,unsigned x,unsigned y,unsigned r,unsigned b)
 {
     (void)screen; (void)full;
     CHECK(x<r && r<=WIDTH && y<b && b<=HEIGHT);
-    if (x==REPLY_LEFT && y==575 && r==REPLY_RIGHT && b==REPLY_BOTTOM)
+    if (x==USAGE_LEFT && y==USAGE_TOP && r==USAGE_RIGHT && b==USAGE_BOTTOM) {
+        CHECK(!full);
+        ++usage_refreshes;
+    } else if (x==0 && y==ROAM_BOTTOM && r==WIDTH && b==HEIGHT) {
+        ++dialog_refreshes;
+        regions|=DESK;
+    } else if (x==REPLY_LEFT && y==575 && r==REPLY_RIGHT && b==REPLY_BOTTOM)
         ++reply_refreshes;
     else if ((x==REPLY_LEFT && r==REPLY_RIGHT && y==NOTE_BOX_TOP && b==NOTE_BOX_BOTTOM) ||
              (x==32 && r==600 && y==NOTE_FOOTER_TOP && b==HEIGHT))
@@ -305,6 +312,8 @@ static int desk_exchange(struct market *fetch,int64_t now,const uint8_t **frame,
     const char *name=*pose==DONE_POSE?"done":*pose==ATTENTION_POSE?"waiting_approval":
                      *pose==IDLE_POSE?"idle":"working";
     CHECK(local_frame("",1,name,bits)==0);
+    if (revision==5)
+        fill_tile(bits,248,484,160,8,0xff);
     return 2; /* The ID can change with identical visible text. */
 }
 #include "paint.inc"
@@ -699,6 +708,10 @@ static int poll(struct pollfd *readers,unsigned count,int timeout)
             }
             if (e->dialog) {
                 CHECK(asset(e->pet,e->dialog,expected)==0);
+                if (bobo_test && (e->at==26270 || e->at==27750)) {
+                    fill_tile(expected,248,484,160,8,0xff);
+                    CHECK(usage_refreshes==(e->at==26270) && !dialog_refreshes && !(regions&FULL));
+                }
                 check_pixels(expected,ROAM_BOTTOM,HEIGHT);
             }
         }
@@ -706,6 +719,7 @@ static int poll(struct pollfd *readers,unsigned count,int timeout)
         motion_refreshes=0;
         reply_refreshes=0;
         note_refreshes=0;
+        usage_refreshes=dialog_refreshes=0;
         market_headers=market_footers=market_walk_refreshes=0;
         memset(market_cards,0,sizeof market_cards);
         return 0;
@@ -777,6 +791,7 @@ EXPORT(test) int test(int demo,int rotate,int english)
     reply_test=demo==7;
     note_test=demo==8;
     reply_refreshes=note_refreshes=0;
+    usage_refreshes=dialog_refreshes=0;
     input_index=input_length=0;
     bobo_revision=0;
     memset(market_cards,0,sizeof market_cards);

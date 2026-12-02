@@ -35,6 +35,10 @@
 
 Windows 服務在本機接收 Hook 事件，透過私人區網提供 Kobo 讀取。桌寵與番茄鐘可免行情金鑰使用。 [行情金鑰與連線說明](docs/installation.md#行情與金鑰)
 
+### 原生桌寵的工作額度
+
+Codex 或 Antigravity 工作時，波波會在狀態旁顯示目前任務的 **5h** 與 **weekly** 剩餘額度。Antigravity 依任務模型選擇額度群組。Windows 透過本機已登入的 CLI 在背景讀取額度。請透過 USB 更新原生版後重新啟動 Windows 服務。 [Antigravity CLI 安裝說明](https://antigravity.google/docs/cli-getting-started?hl=en)
+
 ## 安裝或更新原生全螢幕版
 
 1. 若尚未安裝，先在 Libra H2O 安裝 [官方 NickelMenu](https://github.com/pgaskin/NickelMenu#installation)。

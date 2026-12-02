@@ -113,7 +113,7 @@ def kobo_asset(url_path: str, language=ZH) -> Optional[Tuple[bytes, str]]:
 def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
                 waiting_project: Optional[WaitingProject] = None, *, inline_reply: bool = False,
                 desk_note: Optional[Callable[[], str]] = None, note_toggle: bool = False,
-                language=ZH) -> bytes:
+                language=ZH, usage=None) -> bytes:
     fresh_wait = [task for task in snapshot.sessions
                   if task.status == "waiting_approval" and task.freshness == "fresh"]
     hook_wait = max(fresh_wait, key=lambda task: task.updated_at, default=None)
@@ -202,6 +202,11 @@ def kobo_status(snapshot: Snapshot, focus: Callable[[str], Snapshot],
     }
     if inline_reply and task and status == "done" and task.completion_reply:
         result["reply_full"] = task.completion_reply
+    if (usage is not None and status == "working" and task and task.task == detail.focus_task
+            and task.status == status and task.freshness == "fresh"):
+        windows = usage(task.agent_source, task.model)
+        if windows and any(value is not None for value in windows):
+            result["usage"] = windows
     if desk_note is not None and (status == "idle" or (completion and note_toggle)):
         try:
             note = desk_note()

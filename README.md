@@ -36,6 +36,10 @@ In **Kobo & Agents**, find your tool and click **Install / repair hooks**. Follo
 
 The Windows service receives hook events locally and serves the Kobo over your private network. Market data keys are optional for the desk pet and timer. [Hook and market data setup](docs/installation.md)
 
+### Quota bars on the native desk pet
+
+While Codex or Antigravity is working, Bobo shows the selected task's remaining **5h** and **weekly** quota next to its status. Antigravity uses the quota group for the task's model. Windows reads usage through your signed-in Codex or Antigravity CLI and updates it in the background. Install or update the native app over USB, then restart the Windows service to enable the feature. [Antigravity CLI setup](https://antigravity.google/docs/cli-getting-started?hl=en)
+
 ## Install or update the native app
 
 1. Install the [official NickelMenu](https://github.com/pgaskin/NickelMenu#installation) on the Libra H2O if needed.

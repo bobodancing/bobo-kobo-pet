@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from math import isfinite
 import os
-import selectors
+from contextlib import contextmanager
+from queue import Empty, Queue
 import signal
 import subprocess
 import threading
@@ -25,47 +27,53 @@ def _send(process: subprocess.Popen, message: Mapping[str, Any]) -> None:
     process.stdin.flush()
 
 
-def _read_response(
-    process: subprocess.Popen, request_id: int, deadline: float
-) -> Dict[str, Any]:
-    if process.stdout is None:
-        raise AccountReadError("app-server stdout is unavailable")
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    try:
+class _Replies:
+    def __init__(self, stream):
+        self.queue = Queue()
+        self.reader = threading.Thread(target=self._read, args=(stream,), daemon=True)
+        self.reader.start()
+
+    def _read(self, stream):
+        try:
+            with stream:
+                for line in stream:
+                    try:
+                        message = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(message, dict) and type(message.get("id")) is int:
+                        self.queue.put(message)
+        except OSError:
+            pass
+        finally:
+            self.queue.put(None)
+
+    def response(self, request_id, deadline):
         while time.monotonic() < deadline:
-            ready = selector.select(max(0.0, deadline - time.monotonic()))
-            if not ready:
-                break
-            line = process.stdout.readline()
-            if not line:
-                break
             try:
-                message = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(message, dict) and message.get("id") == request_id:
-                if "error" in message:
-                    raise AccountReadError("app-server request failed")
+                message = self.queue.get(timeout=max(0, deadline - time.monotonic()))
+            except Empty:
+                break
+            if message is None:
+                raise AccountReadError("app-server closed its output")
+            if message.get("id") == request_id:
                 result = message.get("result")
-                if not isinstance(result, dict):
-                    raise AccountReadError("app-server returned an invalid result")
+                if "error" in message or not isinstance(result, dict):
+                    raise AccountReadError("app-server request failed")
                 return result
-    finally:
-        selector.close()
-    raise AccountReadError("app-server response timed out")
+        raise AccountReadError("app-server response timed out")
 
 
 def _window(value: Any) -> Optional[RateLimitWindow]:
     if not isinstance(value, Mapping):
         return None
     used = value.get("usedPercent")
-    if not isinstance(used, int) or isinstance(used, bool):
+    if type(used) not in (int, float) or not 0 <= used <= 100 or not isfinite(used):
         return None
     reset = value.get("resetsAt")
     duration = value.get("windowDurationMins")
     return RateLimitWindow(
-        remaining_percent=max(0, min(100, 100 - used)),
+        remaining_percent=round(100 - used),
         resets_at=reset if isinstance(reset, int) and not isinstance(reset, bool) else None,
         window_minutes=(
             duration
@@ -166,147 +174,81 @@ def parse_thread_names(result: Mapping[str, Any]) -> Dict[str, str]:
 
 
 def _terminate_process(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
-        return
     try:
-        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-        process.wait(timeout=1.0)
-    except (OSError, ProcessLookupError, subprocess.TimeoutExpired):
+        process.wait(timeout=0.25)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        if os.name == "nt":
+            process.terminate()
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=1)
+    except (OSError, subprocess.TimeoutExpired):
         try:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-        except (OSError, ProcessLookupError):
+            if os.name == "nt":
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
             pass
+
+
+@contextmanager
+def _app_server(codex_bin, timeout):
+    if not os.path.isabs(codex_bin):
+        raise AccountReadError("codex binary path must be absolute")
+    deadline = time.monotonic() + max(2.0, min(timeout, 30.0))
+    platform = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+                else {"start_new_session": True})
+    try:
+        process = subprocess.Popen(
+            [codex_bin, "app-server", "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", **platform,
+        )
+    except OSError as error:
+        raise AccountReadError("could not start Codex App Server") from error
+    replies = _Replies(process.stdout)
+
+    def request(request_id, method, params):
+        _send(process, {"id": request_id, "method": method, "params": params})
+        return replies.response(request_id, deadline)
+
+    try:
+        request(1, "initialize", {
+            "clientInfo": {"name": "kindle-codex-panel", "title": "Kindle Codex Panel", "version": "0.6.3"},
+            "capabilities": {"optOutNotificationMethods": []},
+        })
+        _send(process, {"method": "initialized"})
+        yield request
+    except OSError as error:
+        raise AccountReadError("Codex App Server connection failed") from error
+    finally:
         try:
-            process.wait(timeout=1.0)
-        except subprocess.TimeoutExpired:
+            process.stdin.close()
+        except OSError:
             pass
+        _terminate_process(process)
+        replies.reader.join(timeout=1)
 
 
 def fetch_account_snapshot(codex_bin: str, timeout: float = 12.0) -> AccountSnapshot:
     """Run one bounded stdio App Server session and return display-safe fields."""
-    if not os.path.isabs(codex_bin):
-        raise AccountReadError("codex binary path must be absolute")
-    deadline = time.monotonic() + max(2.0, min(timeout, 30.0))
-    try:
-        process = subprocess.Popen(
-            [codex_bin, "app-server", "--stdio"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-            start_new_session=True,
-        )
-    except OSError as error:
-        raise AccountReadError("could not start Codex App Server") from error
-
-    try:
-        _send(
-            process,
-            {
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": {
-                        "name": "kindle-codex-panel",
-                        "title": "Kindle Codex Panel",
-                        "version": "0.6.3",
-                    },
-                    "capabilities": {"optOutNotificationMethods": []},
-                },
-            },
-        )
-        _read_response(process, 1, deadline)
-        _send(process, {"method": "initialized"})
-        _send(
-            process,
-            {
-                "id": 2,
-                "method": "account/read",
-                "params": {"refreshToken": False},
-            },
-        )
-        account = _read_response(process, 2, deadline)
-        _send(
-            process,
-            {"id": 3, "method": "account/rateLimits/read", "params": None},
-        )
-        limits = _read_response(process, 3, deadline)
+    with _app_server(codex_bin, timeout) as request:
+        account = request(2, "account/read", {"refreshToken": False})
+        limits = request(3, "account/rateLimits/read", None)
         return parse_account_results(account, limits)
-    except (BrokenPipeError, OSError) as error:
-        raise AccountReadError("Codex App Server connection failed") from error
-    finally:
-        if process.stdin is not None:
-            try:
-                process.stdin.close()
-            except OSError:
-                pass
-        _terminate_process(process)
 
 
 def fetch_thread_names(codex_bin: str, timeout: float = 12.0) -> Dict[str, str]:
     """Read official names with a bounded fallback only when names are absent."""
-    if not os.path.isabs(codex_bin):
-        raise AccountReadError("codex binary path must be absolute")
-    deadline = time.monotonic() + max(2.0, min(timeout, 30.0))
-    try:
-        process = subprocess.Popen(
-            [codex_bin, "app-server", "--stdio"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            bufsize=1,
-            start_new_session=True,
-        )
-    except OSError as error:
-        raise AccountReadError("could not start Codex App Server") from error
-
-    try:
-        _send(
-            process,
-            {
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": {
-                        "name": "kindle-codex-panel",
-                        "title": "Kindle Codex Panel",
-                        "version": "0.6.3",
-                    },
-                    "capabilities": {"optOutNotificationMethods": []},
-                },
-            },
-        )
-        _read_response(process, 1, deadline)
-        _send(process, {"method": "initialized"})
-        _send(
-            process,
-            {
-                "id": 2,
-                "method": "thread/list",
-                "params": {
-                    "cursor": None,
-                    "limit": 100,
-                    "sortKey": "updated_at",
-                    "sortDirection": "desc",
-                    "archived": False,
-                    "useStateDbOnly": True,
-                },
-            },
-        )
-        return parse_thread_names(_read_response(process, 2, deadline))
-    except (BrokenPipeError, OSError) as error:
-        raise AccountReadError("Codex App Server connection failed") from error
-    finally:
-        if process.stdin is not None:
-            try:
-                process.stdin.close()
-            except OSError:
-                pass
-        _terminate_process(process)
+    with _app_server(codex_bin, timeout) as request:
+        return parse_thread_names(request(2, "thread/list", {
+            "cursor": None, "limit": 100, "sortKey": "updated_at", "sortDirection": "desc",
+            "archived": False, "useStateDbOnly": True,
+        }))
 
 
 class AccountPoller:

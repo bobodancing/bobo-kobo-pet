@@ -422,6 +422,23 @@ def _draw_note_toggle(draw, show_note):
         draw.line([(552, 503), (559, 503)], fill=0)
 
 
+def _draw_usage(draw, left, values):
+    font = _font(17)
+    right = 566
+    track_left = left + 74
+    track_right = right - int(draw.textlength("100% left", font=font)) - 13
+    for y, label, percent in zip((481, 499), ("5h", "weekly"), values):
+        draw.text((left, y), label, font=font, fill=0, anchor="lt")
+        if percent is not None:
+            draw.rectangle((track_left, y + 2, track_right, y + 12), outline=0)
+            inside = track_right - track_left - 3
+            fill = round(inside * percent / 100)
+            if fill:
+                draw.rectangle((track_left + 2, y + 4, track_left + 1 + fill, y + 10), fill=0)
+        text = "—" if percent is None else f"{percent}% left"
+        draw.text((right, y), text, font=font, fill=0, anchor="rt")
+
+
 def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1, *,
                 compact=False, show_note=False):
     from PIL import Image, ImageDraw
@@ -474,7 +491,9 @@ def frame_image(data, pet_id, demo=False, variant="", layout=None, reply_page=1,
             draw.text((55, NOTE_TOP + row * NOTE_LINE_HEIGHT), line,
                       font=_font(REPLY_FONT), fill=0, anchor="lt")
         return _monochrome(image)
-    if data.get("stale"):
+    if status == "working" and data.get("usage"):
+        _draw_usage(draw, 55 + label_width + 24, data["usage"])
+    elif data.get("stale"):
         draw.text((66 + label_width, 497), tr(language, "進度待更新"), fill=0, font=_font(19), anchor="lm")
     y = _text_block(draw, data.get("title") or default_title, 55, 532, 30, 511, 2)
     reply = data.get("reply_preview")
