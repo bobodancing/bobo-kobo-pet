@@ -41,6 +41,8 @@ Windows 服務在本機接收 Hook 事件，透過私人區網提供 Kobo 讀取
 
 Codex 或 Antigravity 工作時，波波會在狀態旁顯示目前任務的 **5h** 與 **weekly** 剩餘額度。Antigravity 依任務模型選擇額度群組。Windows 透過本機已登入的 CLI 在背景讀取額度。請透過 USB 更新原生版後重新啟動 Windows 服務。 [Antigravity CLI 安裝說明](https://antigravity.google/docs/cli-getting-started?hl=en)
 
+若 Kobo 已顯示 Antigravity「工作中」但沒有額度條，請確認啟動 boboCoding 的 Windows 使用者已安裝並登入 Antigravity CLI。若 `agy` 未加入 PATH，可用 PowerShell 執行 `& "$env:LOCALAPPDATA\agy\bin\agy.exe" usage` 檢查預設安裝位置是否能讀到額度。讀到額度後，在控制台「總覽」點「重啟」，再執行一個 Antigravity 任務確認。
+
 ## 安裝或更新原生全螢幕版
 
 1. 若尚未安裝，先在 Libra H2O 安裝 [官方 NickelMenu](https://github.com/pgaskin/NickelMenu#installation)。
