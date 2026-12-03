@@ -24,6 +24,7 @@ from .account import AccountPoller, ThreadNamePoller
 from .agents import WaitingProject
 from .boboview import SETTINGS as MARKET_SETTINGS, QuoteError, Watchlist, WatchlistConflict
 from .kobo_ui import BUILTIN, kobo_asset, kobo_status
+from .kobo_reconnect import ASSETS as RECONNECT_ASSETS
 from .i18n import LANGUAGES, ZH, language_code
 from .kobo_fullscreen import PETS as FULLSCREEN_PETS, frame_pbm, reply_layout
 from .model import InvalidEvent, StateStore
@@ -323,6 +324,7 @@ def make_handler(
     desk_note: Optional[Callable[[], str]] = None,
     language_preference: Optional[Callable[[], str]] = None,
     usage=None,
+    kobo_lan=None,
 ):
     def language():
         return language_code(language_preference()) if language_preference is not None else ZH
@@ -389,13 +391,18 @@ def make_handler(
             extra_headers: Optional[Dict[str, str]] = None,
         ) -> None:
             self.send_response(status.value)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store, max-age=0")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            if extra_headers:
-                for key, value in extra_headers.items():
-                    self.send_header(key, value)
+            headers = {
+                "Content-Type": content_type,
+                "Content-Length": str(len(body)),
+                "Cache-Control": "no-store, max-age=0",
+                "X-Content-Type-Options": "nosniff",
+                **(extra_headers or {}),
+            }
+            for key, value in headers.items():
+                self.send_header(key, value)
+            if getattr(self, "kobo_nonce", None):
+                wire = b"".join(self._headers_buffer[1:])
+                self.send_header("X-Bobo-Proof", kobo_lan.reply(self.kobo_nonce, status.value, wire, body))
             self.end_headers()
             self.wfile.write(body)
 
@@ -410,6 +417,8 @@ def make_handler(
             )
 
         def _read_allowed(self) -> bool:
+            if kobo_lan is not None:
+                return _is_loopback(self.client_address[0]) or kobo_lan.allows(self.client_address[0])
             return _read_address_allowed(
                 self.client_address[0], allowed_read, allowed_networks
             ) or _authenticated_private_reader(
@@ -468,12 +477,15 @@ def make_handler(
         def do_GET(self) -> None:
             parsed = urlsplit(self.path)
             path = unquote(parsed.path)
+            self.kobo_nonce = None
             if path == "/internal/windows-status" and windows_status is not None:
                 if not self._market_local() or self.headers.get("Origin") is not None:
                     self._not_found()
                 else:
                     self._market_json(HTTPStatus.OK, {
-                        **windows_status, "application": "boboCoding", "pid": os.getpid(),
+                        **windows_status,
+                        **({"address": kobo_lan.address(), "native_reconnect": True} if kobo_lan else {}),
+                        "application": "boboCoding", "pid": os.getpid(),
                         "preview_path": panel_prefix + "kobo/", "last_kobo_image": last_kobo_image,
                         "markets": watchlist.activity() if watchlist is not None else {},
                     })
@@ -525,12 +537,23 @@ def make_handler(
                 self._send(HTTPStatus.OK, body, "application/json; charset=utf-8")
                 return
 
-            # Compare the full prefix before routing so invalid tokens all return 404.
-            candidate = path[: len(panel_prefix)].encode("utf-8")
-            if not hmac.compare_digest(candidate, panel_prefix_bytes):
-                self._not_found()
-                return
-            suffix = path[len(panel_prefix) :]
+            if path.startswith("/_bobo/kobo/"):
+                suffix = path[len("/_bobo/"):]
+                if kobo_lan is not None and suffix[len("kobo/"):] in RECONNECT_ASSETS:
+                    self.kobo_nonce = kobo_lan.authorize(
+                        self.path, self.headers.get("Host", ""), self.headers.get("If-None-Match", ""),
+                        self.headers.get("X-Bobo-Proof"), self.client_address[0], self.server.server_port,
+                    )
+                if self.kobo_nonce is None:
+                    self._not_found()
+                    return
+            else:
+                # Compare the full prefix before routing so invalid tokens all return 404.
+                candidate = path[: len(panel_prefix)].encode("utf-8")
+                if not hmac.compare_digest(candidate, panel_prefix_bytes):
+                    self._not_found()
+                    return
+                suffix = path[len(panel_prefix):]
             if suffix == "kobo":
                 self._send(HTTPStatus.FOUND, b"", "text/plain", {"Location": panel_prefix + "kobo/"})
                 return
@@ -956,6 +979,7 @@ def build_server(
     desk_note: Optional[Callable[[], str]] = None,
     language_preference: Optional[Callable[[], str]] = None,
     usage=None,
+    kobo_lan=None,
 ) -> ThreadingHTTPServer:
     server = PanelHTTPServer(
         (host, port),
@@ -973,6 +997,7 @@ def build_server(
             desk_note=desk_note,
             language_preference=language_preference,
             usage=usage,
+            kobo_lan=kobo_lan,
         ),
     )
     server.daemon_threads = True
@@ -1006,6 +1031,7 @@ def main(
     desk_note: Optional[Callable[[], str]] = None,
     language_preference: Optional[Callable[[], str]] = None,
     usage=None,
+    kobo_lan=None,
 ) -> int:
     parser = argparse.ArgumentParser(description="Run the Kindle Codex Panel service")
     parser.add_argument("--host", default="127.0.0.1", help="listen address; use 0.0.0.0 for trusted LAN")
@@ -1109,6 +1135,7 @@ def main(
         desk_note=desk_note,
         language_preference=language_preference,
         usage=usage,
+        kobo_lan=kobo_lan,
     )
     poller = None
     responder = None
@@ -1143,6 +1170,8 @@ def main(
         if thread_poller is not None:
             thread_poller.start()
     try:
+        if kobo_lan is not None:
+            kobo_lan.start(server.server_port)
         if usage is not None:
             usage.start()
         if watchlist is not None:
@@ -1158,6 +1187,8 @@ def main(
         pass
     finally:
         server.server_close()
+        if kobo_lan is not None:
+            kobo_lan.stop()
         if usage is not None:
             usage.stop()
         if watchlist is not None:

@@ -15,8 +15,10 @@ from kindle_codex_panel.boboview import DETAIL_ASSETS, MARKET_ASSETS, MARKET_FRA
 from kindle_codex_panel.i18n import localized_asset, web_translations
 from kindle_codex_panel.kobo_bobo_motion import BOBO_MOTION_ASSETS
 from kindle_codex_panel.kobo_room_motion import ROOM_MOTION_ASSETS
+from kindle_codex_panel.kobo_reconnect import pairing_key
+from kindle_codex_panel.windows_settings import atomic_write, settings_directory
 from kindle_codex_panel.kobo_fullscreen import (
-    BOBO_ROOM_ASSETS, DEMO, DESK_TEXT_ASSETS, IDLE_VARIANTS, ROOM_UI_ASSET, TOOLBAR_ASSET,
+    BOBO_ROOM_ASSETS, DEMO, DESK_TEXT_ASSETS, IDLE_VARIANTS, RECONNECT_ASSETS, ROOM_UI_ASSET, TOOLBAR_ASSET,
 )
 from kindle_codex_panel.kobo_ui import ASSET_TYPES, BUILTIN, ROOT as WEB_SOURCE, pet_catalog
 from start_windows import PAIRING_FILE
@@ -123,7 +125,7 @@ def ask_for_url():
         return url
 
 
-def install(drive, url):
+def install(drive, url, *, reconnect_key=None):
     revision = firmware(drive)
     menu = drive / ".adds" / "nm"
     if not (menu / "doc").is_file():
@@ -133,19 +135,28 @@ def install(drive, url):
     if bobo is None:
         raise ValueError("缺少波波的瀏覽器素材，請重新解壓安裝包。")
     app = drive / ".adds" / "kobo-desk-pet"
+    previous = saved_url(app)
+    reconnect = app / "reconnect.kdp"
+    if not pairing and reconnect_key is None and not reconnect.exists() and previous:
+        try:
+            remembered = browser_url(host_line(PAIRING_FILE.read_text(encoding="ascii")))
+        except (OSError, ValueError):
+            remembered = None
+        if remembered == previous:
+            reconnect_key = pairing_key(settings_directory())
     app.mkdir(parents=True, exist_ok=True)
     copyfile(SOURCE / "launch.sh", app / "launch.sh")
     copyfile(SOURCE / "fullscreen.sh", app / "fullscreen.sh")
     copyfile(SOURCE / "bobocoding-mouse.png", menu / ".bobocoding-mouse.png")
     frames = app / "fullscreen"
     frames.mkdir(exist_ok=True)
-    for asset in (TOOLBAR_ASSET, ROOM_UI_ASSET, *BOBO_ROOM_ASSETS, *MARKET_ASSETS,
+    for asset in (TOOLBAR_ASSET, ROOM_UI_ASSET, *RECONNECT_ASSETS, *BOBO_ROOM_ASSETS, *MARKET_ASSETS,
                   *BOBO_MOTION_ASSETS, *ROOM_MOTION_ASSETS):
         copyfile(SOURCE / "fullscreen" / asset, frames / (asset + ".kdp"))
     for state in (*DEMO, "offline", *IDLE_VARIANTS):
         filename = f"{BUILTIN}-{state}.pbm"
         copyfile(SOURCE / "fullscreen" / filename, frames / (filename + ".kdp"))
-    for default in (ROOM_UI_ASSET, *BOBO_ROOM_ASSETS, *DESK_TEXT_ASSETS, *MARKET_FRAME_ASSETS, *DETAIL_ASSETS):
+    for default in (ROOM_UI_ASSET, *RECONNECT_ASSETS, *BOBO_ROOM_ASSETS, *DESK_TEXT_ASSETS, *MARKET_FRAME_ASSETS, *DETAIL_ASSETS):
         asset = localized_asset(default)
         copyfile(SOURCE / "fullscreen" / asset, frames / (asset + ".kdp"))
     web = app / "web"
@@ -166,6 +177,16 @@ def install(drive, url):
         backup_name = app / "host.conf.tmp"
         backup_name.write_text(pairing, encoding="ascii")
         backup_name.replace(app / "host.conf")
+    if reconnect_key is not None:
+        if len(reconnect_key) != 32:
+            raise ValueError("Kobo 配對金鑰格式錯誤。")
+        wire = b"BOBOKOBO1 " + reconnect_key.hex().encode("ascii") + b"\n"
+        if not reconnect.is_file() or reconnect.read_bytes() != wire:
+            atomic_write(reconnect, wire)
+            (app / "reconnect-ip.kdp").unlink(missing_ok=True)
+    elif pairing and previous != browser_url(pairing):
+        reconnect.unlink(missing_ok=True)
+        (app / "reconnect-ip.kdp").unlink(missing_ok=True)
     menu_config = (SOURCE / "nickelmenu-config").read_text(encoding="utf-8")
     fallback = browser_url(pairing) if pairing else saved_url(app)
     if fallback:
@@ -187,7 +208,9 @@ def main():
         if not (drive / ".adds" / "nm" / "doc").is_file():
             raise ValueError("請先安裝 NickelMenu，重新開機後再接回電腦。\n" + NICKELMENU)
         url = args.url if args.url is not None else ask_for_url()
-        revision = install(drive, url)
+        local = detected_url() if url else None
+        key = pairing_key(settings_directory()) if local and browser_url(host_line(url)) == local else None
+        revision = install(drive, url, reconnect_key=key)
     except (OSError, ValueError, EOFError) as error:
         parser.exit(1, "安裝未完成。%s\n" % error)
     print("已安裝到 %s（Kobo 韌體 %s）。安全退出 USB，從首頁 NickelMenu 開啟「桌上寵物」。"

@@ -246,6 +246,12 @@ CONSOLE_EN = {
     "連線模式與網路": "Connection and network",
     "區網模式": "LAN mode",
     "本機預覽模式": "Local preview",
+    "自動選擇網路": "Select network automatically",
+    "自動使用可用的 Windows 私人網路。換網後 Kobo 將重新尋找已配對的電腦。":
+        "Follow the trusted Windows network. Kobo finds its paired PC after a network change.",
+    "等待可用的 Windows 私人網路。": "Waiting for a trusted Windows network.",
+    "Windows 網路已變更。新版 Kobo 會自動重連，舊版需更新配對。":
+        "Windows network changed. An updated Kobo reconnects automatically. Older installations need re-pairing.",
     "連接埠": "Port",
     "儲存設定": "Save settings",
     "重新偵測": "Rescan",

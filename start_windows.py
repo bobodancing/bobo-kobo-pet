@@ -18,14 +18,27 @@ from kindle_codex_panel.server import _generate_token, _trusted_reader_networks
 from kindle_codex_panel.server import main as serve
 from kindle_codex_panel.windows_settings import Credentials, DeskNote, LanguagePreference, atomic_write, settings_directory
 from kindle_codex_panel.kobo_usage import UsageMonitor
+from kindle_codex_panel.kobo_reconnect import KoboLan, pairing_key
 
 
 PAIRING_FILE = Path(__file__).resolve().with_name("kobo-pairing-url.txt")
 
 IPV4_ADDRESSES = (
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-    "Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | "
-    "Select-Object InterfaceAlias, IPAddress, PrefixLength | ConvertTo-Json -Compress"
+    "$ErrorActionPreference = 'Stop'; "
+    "$trusted = @(Get-NetConnectionProfile | Where-Object NetworkCategory -in 'Private','DomainAuthenticated' | "
+    "Select-Object -ExpandProperty InterfaceIndex); "
+    "if (!$trusted.Count) { return }; "
+    "$physical = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Select-Object -ExpandProperty ifIndex); "
+    "if (!$physical.Count) { return }; "
+    "$eligible = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred | "
+    "Where-Object { $_.InterfaceIndex -in $physical -and $_.InterfaceIndex -in $trusted }); "
+    "if ($eligible.Count -gt 1) { "
+    "$route = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+    "Sort-Object RouteMetric | Select-Object -ExpandProperty InterfaceIndex); "
+    "$eligible = $eligible | Sort-Object @{Expression={ $rank=[array]::IndexOf($route,$_.InterfaceIndex); "
+    "if ($rank -ge 0) {$rank} else {65535} }}, InterfaceIndex }; "
+    "$eligible | Select-Object InterfaceAlias, IPAddress, PrefixLength | ConvertTo-Json -Compress"
 )
 
 
@@ -40,7 +53,7 @@ def private_interface(value):
 def discover_interfaces():
     response = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", IPV4_ADDRESSES],
-        capture_output=True, encoding="utf-8-sig", errors="replace", check=True, timeout=15,
+        capture_output=True, encoding="utf-8-sig", errors="replace", check=True, timeout=12,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if not response.stdout.strip():
@@ -137,7 +150,7 @@ def markets_responding(port):
         connection.close()
 
 
-def start_panel(options, host, port, token, announce):
+def start_panel(options, host, port, token, announce, kobo_lan=None):
     directory = settings_directory()
     config = directory / "watchlist.json"
     marker = directory / f"service-{port}.running"
@@ -175,7 +188,7 @@ def start_panel(options, host, port, token, announce):
         return max((question for question in pending if question is not None), default=None)
 
     try:
-        return serve(options, on_ready=ready, waiting_project=awaiting_answer, usage=UsageMonitor.discover(),
+        return serve(options, on_ready=ready, waiting_project=awaiting_answer, usage=UsageMonitor.discover(), kobo_lan=kobo_lan,
                      desk_note=DeskNote(directory).read, language_preference=LanguagePreference(directory).read,
                      watchlist=watchlist, windows_status={
                          "mode": "local" if str(host) == "127.0.0.1" else "lan",
@@ -191,7 +204,7 @@ def start_panel(options, host, port, token, announce):
                 marker.unlink(missing_ok=True)
         except OSError:
             pass
-    if kobo_responding(host, port, token):
+    if host and kobo_responding(host, port, token):
         print(f"桌寵服務已在連接埠 {port} 運作。請保留原本的啟動視窗。", flush=True)
         announce(port, token)
         if markets_responding(port):
@@ -211,6 +224,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--local", action="store_true", help="preview on this PC only")
+    mode.add_argument("--auto-network", action="store_true", help="follow the active private physical Windows network")
     mode.add_argument("--address", type=private_interface, metavar="IP/PREFIX",
                       help="use the specified Windows address and subnet prefix")
     parser.add_argument("--port", type=int, default=8787)
@@ -231,7 +245,7 @@ def main(argv=None):
         return start_panel(options, "127.0.0.1", args.port, token, announce_preview)
 
     interface = args.address
-    if interface is None:
+    if interface is None and not args.auto_network:
         try:
             candidates = discover_interfaces()
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -245,9 +259,20 @@ def main(argv=None):
             interface = choose_interface(candidates)
         except (EOFError, KeyboardInterrupt):
             return 1
-    options += ["--host", "0.0.0.0", "--trusted-reader-network", str(interface.network)]
-    return start_panel(options, interface.ip, args.port, token,
-                       lambda port, code: announce_lan(interface.ip, port, code))
+    def network_changed(address):
+        if address:
+            announce_lan(address, args.port, token)
+        else:
+            print("等待可用的 Windows 私人網路或網域網路。", flush=True)
+
+    try:
+        lan = KoboLan(pairing_key(settings_directory()), discover_interfaces, interface, on_change=network_changed)
+    except (OSError, ValueError) as error:
+        parser.error("Cannot load the Kobo reconnect pairing: %s" % error)
+
+    options += ["--host", "0.0.0.0"]
+    return start_panel(options, interface.ip if interface else None, args.port, token,
+                       lambda *_: print("正在尋找可用的 Windows 私人網路或網域網路。", flush=True), lan)
 
 
 if __name__ == "__main__":

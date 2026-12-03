@@ -29,7 +29,7 @@ Kobo 與電腦應在可互通的私人網路。若電腦預覽正常但 Kobo 連
 3. 在「Kobo 與工具」點「USB 安裝／重新配對」，確認型號與磁碟。也可執行 [install-kobo.cmd](../install-kobo.cmd)。已配對時，命令列安裝可輸入 `0` 保留原配對。
 4. 安全退出 USB。若首頁入口尚未出現，重新啟動 Kobo。從首頁 **NickelMenu → 桌上寵物** 開啟。桌寵右上的逃生門圖示可回到原廠畫面。
 
-Windows 的 IP 或連接埠改變時需要更新 Kobo 配對。改埠後也請在控制台修復使用中的 Hooks。
+在 Windows 控制台選「自動選擇網路」，並以新版「USB 安裝／重新配對」更新 Kobo 一次。往後 Kobo 與 Windows 連到可互通的私人或受管理網域網路時，桌寵會自動尋找原本配對的電腦；對話框會顯示尋找進度，暫時找不到時可點「重新搜尋」。區網探索使用 UDP 8794，取圖使用控制台設定的 TCP 連接埠；若 Windows 將 Wi-Fi 標為公用，控制台會等待可用的私人或網域網路。更換電腦時請用「USB 安裝／重新配對」更新信任，改埠後也請在控制台修復使用中的 Hooks。
 
 要使用雙語介面，先更新並重新啟動 Windows 控制台與服務，再透過 USB 安裝新版原生程式與素材。既有裝置可執行 `install-kobo.cmd` 並輸入 `0` 以沿用配對。完成首次升級後，可在控制台「總覽」的 **Language / 語言** 選擇語言並儲存。控制台立即更新，瀏覽器重新整理後更新，原生版在下次連線開啟時套用。原生版離線開啟會沿用上次成功套用的語言。正在跑的番茄鐘會照常運作。
 
@@ -84,5 +84,5 @@ py -3 kobo-native/tests/test_fullscreen.py
 若要為目前的 Libra H2O 目標重建原生執行檔，可用下列指令。套件已附可安裝的 ARM 執行檔。
 
 ```text
-zig cc -target arm-linux-musleabihf -mcpu=cortex_a9 -static -Os -s -std=c11 -Wall -Wextra -Werror kobo-native/bridge.c kobo-native/fullscreen.c -o kobo-native/kobo-desk-pet
+py -3 kobo-native/build_native.py
 ```

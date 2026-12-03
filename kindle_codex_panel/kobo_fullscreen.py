@@ -14,6 +14,7 @@ PETS = ("rice-mouse", "striped-mouse")
 IDLE_VARIANTS = ("idle-body", "ears", "scratch", "sniff", "walk-a", "walk-b")
 WORK_VARIANTS = ("work-reach", "work-pull", "work-ready", "work-press")
 TOOLBAR_ASSET = "toolbar.pbm"
+RECONNECT_ASSETS = ("desk-searching.pbm", "desk-disconnected.pbm")
 ROOM_SCENES = ("ready", "approach", "opening", "study", "closing", "closed", "stretch", "rest")
 ROOM_UI_ASSET = "room-ui.pbm"
 BOBO_ROOM_ASSETS = tuple(f"room-bobo-{scene}.pbm" for scene in ROOM_SCENES)
@@ -294,6 +295,37 @@ def _toolbar_image():
     image = Image.new("L", SIZE, 255)
     draw = ImageDraw.Draw(image)
     _navigation(draw, 26)
+    return _monochrome(image)
+
+
+def _reconnect_art(searching, language=ZH):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("L", SIZE, 255)
+    draw = ImageDraw.Draw(image)
+    if searching:
+        badge, title, lines = (
+            ("Connecting", "Bobo is looking for your PC", ("It will reconnect automatically.",)) if language == EN else
+            ("連線中", "波波正在找你的電腦", ("找到後會自動恢復連線。",))
+        )
+    else:
+        badge, title, lines = (
+            ("Offline", "Can't find your PC yet", ("Connect both devices to the same network.",
+                                                   "Start the boboCoding service on your PC.")) if language == EN else
+            ("離線", "暫時找不到你的電腦", ("請確認兩台裝置連上同一個網路，",
+                                             "並在電腦開啟 boboCoding 服務。"))
+        )
+    badge_font = _font(20)
+    width = max(90, round(draw.textlength(badge, font=badge_font)) + 24)
+    draw.rectangle((55, 480, 55 + width, 516), fill=0)
+    draw.text((55 + width // 2, 499), badge, font=badge_font, fill=255, anchor="mm")
+    draw.text((55, 538), title, font=_font(30), fill=0, anchor="lt")
+    for index, line in enumerate(lines):
+        draw.text((57, 595 + index * 33), line, font=_font(21), fill=0, anchor="lt")
+    if not searching:
+        draw.rounded_rectangle((55, 690, 238, 747), radius=7, outline=0, width=2)
+        draw.text((147, 719), "Search again" if language == EN else "重新搜尋",
+                  font=_font(24), fill=0, anchor="mm")
     return _monochrome(image)
 
 
@@ -589,6 +621,8 @@ def frame_pbm(payload, pet_id, reply_page=0, *, layout=None, compact=False, show
 def build_offline_frames(destination):
     destination.mkdir(parents=True, exist_ok=True)
     _toolbar_image().save(destination / TOOLBAR_ASSET)
+    for states, asset in zip((True, False), RECONNECT_ASSETS):
+        _reconnect_art(states).save(destination / asset)
     _room_ui().save(destination / ROOM_UI_ASSET)
     for scene in ROOM_SCENES:
         _room_scene(scene).save(destination / f"room-{scene}.pbm")
@@ -609,6 +643,8 @@ def build_offline_frames(destination):
 
 
 def build_english_frames(destination):
+    for states, asset in zip((True, False), RECONNECT_ASSETS):
+        _reconnect_art(states, EN).save(destination / localized_asset(asset))
     _room_ui(EN).save(destination / localized_asset(ROOM_UI_ASSET))
     for scene, name in zip(ROOM_SCENES, BOBO_ROOM_ASSETS):
         _room_scene(scene, PETS[1], EN).save(destination / localized_asset(name))

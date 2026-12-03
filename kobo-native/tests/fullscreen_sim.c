@@ -75,6 +75,7 @@ static int64_t bobo_ready_at;
 static int bobo_test, bobo_revision;
 static int reply_test, reply_refreshes, note_test, note_refreshes;
 static int usage_refreshes, dialog_refreshes;
+static int reconnect_test, reconnect_retries;
 static int refresh_region(const struct screen *screen,int full,unsigned x,unsigned y,unsigned r,unsigned b)
 {
     (void)screen; (void)full;
@@ -254,6 +255,8 @@ static char desk_id[17];
 static int desk_connect(struct market *fetch,int pet,const struct reply_page *reply,int page,
                         int show_note,const char etag[ETAG_BYTES],int64_t now)
 {
+    if (reconnect_test && (now<11000 || (now>=15000 && now<20500)))
+        return -1;
     memcpy(desk_id,reply->id,sizeof desk_id);
     memcpy(fetch->etag,etag,strlen(etag)+1);
     desk_pet=pet;
@@ -298,6 +301,14 @@ static int desk_exchange(struct market *fetch,int64_t now,const uint8_t **frame,
     *frame=bits;
     char *etag=fetch->etag, *completion=reply->id;
     CHECK(now>=bobo_ready_at);
+    if (reconnect_test) {
+        *pose=WORK_POSE;
+        if (*etag=='r')
+            return 1;
+        *etag='r';
+        CHECK(local_frame("",desk_pet,"working",bits)==0);
+        return 2;
+    }
     if (note_test) {
         if (now>=1900 && now<1950) return -1;
         if (now>=4500 && now<7000) {
@@ -366,6 +377,8 @@ static int desk_exchange(struct market *fetch,int64_t now,const uint8_t **frame,
 }
 #include "paint.inc"
 #include "touch.inc"
+static void kobo_reconnect_retry(void) { ++reconnect_retries; }
+static int kobo_reconnect_active(void) { return reconnect_test; }
 #include "loop.inc"
 
 static void check_rect_pixels(const uint8_t *bits,int left,int top,int right,int bottom)
@@ -496,6 +509,22 @@ struct action_event {
 #define NOTE_VIEW(t,page,view,refreshes) \
     {.at=t,.x=-1,.pan=CLOSED,.pet=1,.strip=page,.minutes=refreshes,.wait=view,.region_mask=-1,.sprite=3}
 #define SWIPE(t,xx,yy,ex,ey) {.at=t,.x=xx,.y=yy,.end_x=ex,.end_y=ey}
+static const struct action_event reconnect_events[] = {
+    {.at=1120,.x=-1,.body="desk-searching",.region_mask=-1,.sprite=1},
+    {.at=1300,.x=-1,.body="desk-searching",.region_mask=-1,.sprite=2},
+    {.at=1800,.x=-1,.body="desk-searching",.region_mask=-1,.sprite=4},
+    {.at=3000,.x=-1,.body="desk-searching",.region_mask=-1,.sprite=8},
+    {.at=4100,.x=-1,.body="desk-searching",.region_mask=-1,.sprite=10},
+    {.at=8000,.x=-1,.body="desk-searching",.region_mask=0,.sprite=10},
+    {.at=9020,.x=-1,.body="desk-disconnected",.region_mask=-1,.sprite=10},
+    {.at=9030,.x=-1,.body="desk-disconnected",.region_mask=0,.sprite=10},
+    TAP(9040,145,714),
+    {.at=9080,.x=-1,.body="desk-searching",.region_mask=-1,.sprite=1},
+    {.at=11800,.x=-1,.pet=1,.body="working",.region_mask=-1,.sprite=1},
+    {.at=16700,.x=-1,.body="desk-searching",.region_mask=-1,.sprite=1},
+    {.at=21800,.x=-1,.pet=1,.body="working",.region_mask=-1,.sprite=10},
+    TAP(21900,548,50),
+};
 static const struct action_event live[] = {
     TAP(1200,61,50),
     ROOM_VIEW(1240,0,25,0,0,"room-bobo-ready",FULL|DESK),TAP(1300,250,741),
@@ -866,7 +895,14 @@ static int poll(struct pollfd *readers,unsigned count,int timeout)
             observed &= ~SCENE;
         if (e->region_mask>=0 && observed!=e->region_mask)
             refresh_failure(observed,e->region_mask,(int)clock_now);
-        if (e->pan==ROOM) {
+        if (reconnect_test) {
+            CHECK(read_pbm("",e->pet?"striped-mouse-working":e->body,expected)==0);
+            check_rect_pixels(expected,RECONNECT_LEFT,RECONNECT_TOP,RECONNECT_RIGHT,RECONNECT_BOTTOM);
+            struct action_event figure = {
+                .body = e->pet ? "bobo-motion-work" : "bobo-motion-search", .strip = e->sprite-1,
+            };
+            check_bobo(&figure);
+        } else if (e->pan==ROOM) {
             check_room(e->body,e->strip,e->minutes,e->progress,e->wait,e->sprite-1,
                        e->round,e->preset,e->choosing);
             if (e->sprite && !recurring && e->region_mask>=0)
@@ -1076,17 +1112,34 @@ static void test_preset_timer(void)
     CHECK(timer.round==0 && timer.preset==LONG && timer.stage==TIMER_OFF);
 }
 
+static void test_reconnect_touch(void)
+{
+    struct toolbar_view desk = {0};
+    CHECK(hit_control(208,52,0,0,desk)==NONE);
+    CHECK(hit_control(147,715,0,0,desk)==NONE);
+    desk.notice=RECONNECT_SEARCHING;
+    CHECK(hit_control(147,715,0,0,desk)==NONE);
+    desk.notice=RECONNECT_OFFLINE;
+    CHECK(hit_control(147,715,0,0,desk)==NETWORK_RETRY);
+    CHECK(hit_control(242,715,0,0,desk)==NONE);
+    desk.panel=ROOM;
+    CHECK(hit_control(147,715,0,0,desk)!=NETWORK_RETRY);
+}
+
 EXPORT(test) int test(int demo,int rotate,int english)
 {
     english_assets=english;
     test_time();
     test_motion_rhythm();
     test_preset_timer();
+    test_reconnect_touch();
     clock_now=demo==5?1200:1000;
     rotation=rotate;
     regions=motion_refreshes=0;
     reaches=presses=0;
     market_headers=market_footers=market_walk_refreshes=market_calls=0;
+    reconnect_test=demo==11;
+    reconnect_retries=0;
     market_test=demo==3;
     detail_test=demo==10;
     detail_calls=detail_updates=0;
@@ -1099,9 +1152,10 @@ EXPORT(test) int test(int demo,int rotate,int english)
     bobo_revision=0;
     memset(market_cards,0,sizeof market_cards);
     event_index=0;
-    events=detail_test?detail_events:demo==9?rhythm_events:note_test?note_events:reply_test?reply_events:demo==6?default_pet_events:bobo_test?bobo_events:demo==4?market_demo_events:demo==3?market_events:
+    events=reconnect_test?reconnect_events:detail_test?detail_events:demo==9?rhythm_events:note_test?note_events:reply_test?reply_events:demo==6?default_pet_events:bobo_test?bobo_events:demo==4?market_demo_events:demo==3?market_events:
            demo==2?work_events:demo?demo_events:live;
-    event_count=detail_test?sizeof detail_events/sizeof *detail_events:
+    event_count=reconnect_test?sizeof reconnect_events/sizeof *reconnect_events:
+                detail_test?sizeof detail_events/sizeof *detail_events:
                 demo==9?sizeof rhythm_events/sizeof *rhythm_events:
                 note_test?sizeof note_events/sizeof *note_events:
                 reply_test?sizeof reply_events/sizeof *reply_events:
@@ -1114,13 +1168,14 @@ EXPORT(test) int test(int demo,int rotate,int english)
     struct screen fake={{sizeof pixels[0]},{rotate},(uint8_t *)pixels};
     CHECK(asset(-1,"toolbar",atlas_copy)==0);
     CHECK(asset(-1,"room-ui",room_tiles)==0);
-    int offline_demo=demo!=0 && demo!=3 && !detail_test && !bobo_test && !reply_test && !note_test;
+    int offline_demo=demo!=0 && demo!=3 && !detail_test && !bobo_test && !reply_test && !note_test && !reconnect_test;
     int pet=demo==2?0:DEFAULT_PET;
     CHECK(local_frame("",pet,offline_demo?"working":bobo_test?"idle":"offline",base_bits)==0);
     CHECK(display_loop(&fake,1,-1,"",offline_demo,pet,base_bits)==0);
     if (demo==3) CHECK(market_calls==6);
     if (demo==4) CHECK(market_calls==0);
     if (detail_test) CHECK(detail_calls==8);
+    if (reconnect_test) CHECK(reconnect_retries==1);
     CHECK(event_index==event_count);
     if (demo==2) CHECK(reaches==1 && presses==2);
     return 0;

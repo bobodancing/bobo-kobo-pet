@@ -15,6 +15,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "reconnect.h"
+
 int fullscreen(const char *directory, int demo, pid_t nickel, pid_t watchdog);
 
 #define APP_PORT 17874
@@ -142,25 +144,33 @@ static int read_host(struct in_addr *address, unsigned *port, char token[5])
 
 static int open_polled_frame(const char *asset, const char *etag, char *request, size_t capacity)
 {
-    struct in_addr address;
+    struct in_addr address = {0};
     unsigned port;
     char token[5];
-    if (read_host(&address, &port, token) < 0)
-        return -1;
-    int length = snprintf(request, capacity,
-        "GET /panel/%s/kobo/%s HTTP/1.0\r\nHost: %s:%u\r\n"
-        "If-None-Match: %s\r\nConnection: close\r\n\r\n",
-        token, asset, inet_ntoa(address), port, etag);
-    if (length <= 0 || (size_t)length >= capacity)
-        return -1;
+    int saved = read_host(&address, &port, token);
+    struct sockaddr_in target = {0};
+    *request = '\0';
+    if (kobo_reconnect_enabled(app_dir)) {
+        if (kobo_reconnect_request(address, asset, etag, request, capacity, &target, 0) < 0)
+            return -1;
+    } else {
+        if (saved < 0)
+            return -1;
+        int length = snprintf(request, capacity,
+            "GET /panel/%s/kobo/%s HTTP/1.0\r\nHost: %s:%u\r\n"
+            "If-None-Match: %s\r\nConnection: close\r\n\r\n",
+            token, asset, inet_ntoa(address), port, etag);
+        if (length <= 0 || (size_t)length >= capacity)
+            return -1;
+        target = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons((unsigned short)port), .sin_addr = address};
+    }
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0)
         return -1;
-    struct sockaddr_in target = {.sin_family = AF_INET, .sin_port = htons((unsigned short)port),
-                                 .sin_addr = address};
     if (connect(fd, (void *)&target, sizeof target) == 0 || errno == EINPROGRESS)
         return fd;
     close(fd);
+    kobo_reconnect_failed(request);
     return -1;
 }
 
@@ -196,22 +206,39 @@ int open_desk_frame(int pet, const char *id, int page, int show_note,
 
 static const char *paired_body(const char *asset, char *reply, size_t capacity)
 {
-    struct in_addr address;
+    struct in_addr address = {0};
     unsigned port;
-    char token[5], request[192];
-    if (read_host(&address, &port, token) < 0)
-        return NULL;
+    char token[5], request[KOBO_HTTP_REQUEST_BYTES];
+    int saved = read_host(&address, &port, token);
+    int length;
+    if (kobo_reconnect_enabled(app_dir)) {
+        struct sockaddr_in target;
+        if (kobo_reconnect_request(address, asset, "", request, sizeof request, &target, 1) < 0)
+            return NULL;
+        address = target.sin_addr;
+        port = ntohs(target.sin_port);
+        length = (int)strlen(request);
+    } else {
+        if (saved < 0)
+            return NULL;
+        length = snprintf(request, sizeof request,
+            "GET /panel/%s/kobo/%s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n\r\n",
+            token, asset, inet_ntoa(address), port);
+    }
     int remote = connect_ipv4(address, port);
-    if (remote < 0)
+    if (remote < 0) {
+        kobo_reconnect_failed(request);
         return NULL;
-    int length = snprintf(request, sizeof request,
-        "GET /panel/%s/kobo/%s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n\r\n",
-        token, asset, inet_ntoa(address), port);
+    }
     int count = -1;
     if (length > 0 && (size_t)length < sizeof request &&
         send_all(remote, request, (size_t)length) == 0)
         count = read_message(remote, reply, capacity, 0);
     close(remote);
+    if (count <= 0 || !kobo_reconnect_reply(request, reply, (size_t)count)) {
+        kobo_reconnect_failed(request);
+        return NULL;
+    }
     int status = 0;
     char *body = count > 0 ? strstr(reply, "\r\n\r\n") : NULL;
     return body && sscanf(reply, "HTTP/%*s %d", &status) == 1 && status == 200 ? body + 4 : NULL;

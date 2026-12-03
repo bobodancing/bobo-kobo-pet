@@ -218,6 +218,9 @@ class Console:
         for index, source in ((0, "開啟控制台"), (1, "停止服務"), (3, "結束控制台")):
             self.menu.entryconfigure(index, label=self.word(source))
         self.translate_choices(self.mode_box, MODES)
+        if self.interface_box.current() == 0:
+            self.interface.set(self.word("自動選擇網路"))
+        self.interface_box.configure(values=[self.word("自動選擇網路"), *self.interfaces])
         self.translate_choices(self.market_box, MARKETS.values())
         self.render_list()
         self.feedback.set("已儲存語言。Kobo 網頁重新整理後套用。原生版下次開啟並連上 Windows 時套用。")
@@ -349,7 +352,10 @@ class Console:
         self.mode_box.pack(side="left", padx=(0, 7))
         self.mode_box.bind("<<ComboboxSelected>>", lambda _: self.show_interface())
         self.interface = tk.StringVar()
-        self.interface_box = ttk.Combobox(form, textvariable=self.interface, state="readonly", width=16)
+        self.interface_box = ttk.Combobox(form, textvariable=self.interface, state="readonly", width=16,
+                                          values=[self.word("自動選擇網路")])
+        if not self.network.interface:
+            self.interface_box.current(0)
         self.interface_box.pack(side="left", padx=(0, 7), fill="x", expand=True)
         self.label(form, "連接埠", color=MUTED).pack(side="left", padx=(3, 5))
         self.port = tk.StringVar(value=str(self.network.port))
@@ -425,14 +431,15 @@ class Console:
 
     def scan(self):
         previous = self.interfaces.get(self.interface.get())
-        selected = str(previous) if previous else self.network.interface
+        selected = str(previous) if previous else ("" if self.interface_box.current() == 0 else self.network.interface)
 
         def found(candidates):
             self.interfaces = {f"{name} · {interface}": interface for interface, name in candidates}
-            self.interface_box.configure(values=list(self.interfaces))
+            automatic = self.word("自動選擇網路")
+            self.interface_box.configure(values=[automatic, *self.interfaces])
             match = next((name for name, interface in self.interfaces.items() if str(interface) == selected), "")
-            if not match and not selected and len(self.interfaces) == 1:
-                match = next(iter(self.interfaces))
+            if not selected:
+                match = automatic
             self.interface.set(match)
             self.show_interface()
         self.job("scan", discover_interfaces, found, failed=lambda _: self.network_note.set("無法偵測 Windows 私人網路。"))
@@ -442,6 +449,8 @@ class Console:
         self.interface_box.configure(state="disabled" if local else "readonly")
         if local:
             text = "僅此電腦可預覽。Kobo 連線請使用區網模式。"
+        elif self.interface_box.current() == 0:
+            text = "自動使用可用的 Windows 私人網路。換網後 Kobo 將重新尋找已配對的電腦。"
         elif self.interface.get() not in self.interfaces:
             text = "請選擇與 Kobo 同網路的私人介面。原先選擇無法使用時，請重新選擇。"
         else:
@@ -455,10 +464,11 @@ class Console:
             port = int(self.port.get())
         except ValueError:
             raise ValueError("連接埠必須是 1 到 65535 的整數。") from None
+        automatic = self.interface_box.current() == 0
         settings = NetworkSettings("local" if local else "lan",
-                                   str(interface) if interface else self.network.interface, port)
+                                   str(interface) if interface else "" if automatic else self.network.interface, port)
         settings.validate()
-        if not local and interface is None:
+        if not local and interface is None and not automatic:
             raise ValueError("請先選擇與 Kobo 同網路的私人介面。")
         return settings, interface
 
@@ -486,7 +496,7 @@ class Console:
         action = self.service.restart if restarting else self.service.start
 
         def work():
-            if settings.mode == "lan" and interface not in {value for value, _ in discover_interfaces()}:
+            if settings.mode == "lan" and interface and interface not in {value for value, _ in discover_interfaces()}:
                 raise ValueError("選定的網路介面已變更，請重新偵測與選擇。")
             return action(settings, interface)
 
@@ -996,10 +1006,10 @@ class Console:
         if url:
             active = endpoint(url)
             self.link_network.set(f"區網 · {active['address']} · 連接埠 {active['port']} · 配對碼 ••••")
-            if known and (known.get("different") or any(known.get(key) != value for key, value in active.items())):
-                self.link_pairing.set("Windows 位址、連接埠或配對碼已變更。請用 USB 重新配對。")
-            elif age is not None and age <= 150:
+            if age is not None and age <= 150:
                 self.link_pairing.set("近期已收到區網取圖請求。")
+            elif known and (known.get("different") or any(known.get(key) != value for key, value in active.items())):
+                self.link_pairing.set("Windows 網路已變更。新版 Kobo 會自動重連，舊版需更新配對。")
             elif known and all(known.get(key) == value for key, value in active.items()):
                 self.link_pairing.set("已核對 Kobo 配對設定，等待實機取圖。")
             else:
@@ -1011,7 +1021,8 @@ class Console:
             selected = self.interfaces.get(self.interface.get()) if self.mode_box.current() == 0 else None
             address = f"{selected.ip} · " if selected else ""
             self.link_network.set(f"{address}連接埠 {state['port']} · 目前無區網配對網址")
-            self.link_pairing.set("啟動區網服務後可複製網址，或透過 USB 安裝。")
+            self.link_pairing.set("等待可用的 Windows 私人網路。" if state.get("mode") == "lan"
+                                  else "啟動區網服務後可複製網址，或透過 USB 安裝。")
 
     def copy_pairing(self):
         if self.url:
@@ -1041,6 +1052,7 @@ class Console:
         if len(devices) == 1:
             target.current(0)
         pair_url = self.url
+        reconnect = bool(self.state.get("native_reconnect"))
         note = ("將安裝並套用目前的 Windows 區網配對。"
                 if pair_url else "目前沒有區網服務，將安裝並保留 Kobo 現有配對。")
         self.label(panel, note, color=MUTED).pack(anchor="w", pady=(0, 9))
@@ -1053,7 +1065,7 @@ class Console:
             if not self.ask_yes_no("確認寫入 Kobo", f"要更新 {selected[0]} 上的 boboCoding 嗎？", parent=window):
                 return
             window.destroy()
-            self.job("usb-write", lambda: write_pairing(self.directory, selected, pair_url),
+            self.job("usb-write", lambda: write_pairing(self.directory, selected, pair_url, reconnect=reconnect),
                      lambda result: self.feedback.set(f"已寫入 {result[0]}。請安全退出 USB 並重開 Kobo。"),
                      message="正在寫入 Kobo，請保持 USB 連接…")
 

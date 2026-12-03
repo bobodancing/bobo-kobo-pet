@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 import install_kobo
 
 from .windows_settings import atomic_write
+from .kobo_reconnect import pairing_key
 
 
 def find_kobos():
@@ -29,7 +30,7 @@ def pairing_url(state):
     if state.get("legacy"):
         url = install_kobo.detected_url()
         return url if url and urlsplit(url).port == state["port"] else None
-    if state.get("mode") == "lan":
+    if state.get("mode") == "lan" and state.get("address"):
         return f"http://{state['address']}:{state['port']}{state['preview_path']}"
     return None
 
@@ -52,11 +53,12 @@ def remember_pairing(directory, data):
         atomic_write(directory / "kobo-pairing.json", json.dumps(data).encode("utf-8"))
 
 
-def write_pairing(directory, device, url):
+def write_pairing(directory, device, url, *, reconnect=False):
     drive, identity, _ = device
     if (drive / ".kobo" / "version").read_bytes() != identity:
         raise ValueError("USB 裝置已變更，請重新選擇 Kobo。")
-    revision = install_kobo.install(drive, url or "")
+    key = pairing_key(directory) if url and reconnect else None
+    revision = install_kobo.install(drive, url or "", reconnect_key=key)
     if url:
         if install_kobo.saved_url(drive / ".adds" / "kobo-desk-pet") != url:
             raise OSError("安裝完成，但未能核對配對檔。")

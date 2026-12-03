@@ -115,6 +115,8 @@ class Service:
             args = [str(self.executable), "-X", "utf8", str(ROOT / "start_windows.py"), "--port", str(settings.port)]
             if settings.mode == "local":
                 args.append("--local")
+            elif not settings.interface:
+                args.append("--auto-network")
             elif interface:
                 args.extend(("--address", str(interface)))
             else:

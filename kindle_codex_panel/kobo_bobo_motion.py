@@ -9,7 +9,7 @@ from .kobo_ui import ROOT
 
 TILE = (208, 184)
 CROP = (20, 0, 228, 184)
-MOTIONS = ("roam", "tap", "work", "wait", "done", "ear", "key", "glance", "rest")
+MOTIONS = ("roam", "tap", "work", "wait", "done", "ear", "key", "glance", "rest", "search")
 BOBO_MOTION_ASSETS = tuple(f"bobo-motion-{name}.pbm" for name in MOTIONS)
 
 # Transform a complete source pose. Offsets are measured in source pixels.
@@ -86,6 +86,18 @@ for gesture, base, change in (
     label, pose, shape = POSES[base][-1]
     POSES[gesture] = ((label, pose, shape), (gesture, pose, {**shape, **change}), (label, pose, shape))
 
+POSES["search"] = (
+    ("停下來聽", "idle", dict(ear=2)),
+    ("抬頭豎耳", "wait", dict(ear=7, dip=-3)),
+    ("向左探頭", "idle", dict(ear=5, lean=-3, dip=1, offset=-4)),
+    ("向左張望", "idle", dict(ear=4, lean=-9, dip=7, offset=-8)),
+    ("左側稍停", "idle", dict(ear=2, lean=-6, dip=8, offset=-7)),
+    ("抬頭換邊", "wait", dict(ear=5, dip=-2)),
+    ("向右探頭", "idle", dict(mirror=True, ear=4, lean=-4, dip=2, offset=4)),
+    ("向右張望", "idle", dict(mirror=True, ear=5, lean=-9, dip=7, offset=8)),
+    ("右側稍停", "idle", dict(mirror=True, ear=2, lean=-5, dip=8, offset=7)),
+    ("坐定", "idle", dict(seat=6)),
+)
 
 def _weight(value):
     return max(0, min(1, value))
@@ -153,7 +165,7 @@ def _calculator(pressed):
 
 
 def motion_frames():
-    from PIL import Image, ImageDraw, ImageChops
+    from PIL import Image, ImageDraw, ImageChops, ImageOps
 
     work_keypad = _original("work").crop((36, 128, 68, 164))
     for name in MOTIONS:
@@ -165,7 +177,10 @@ def motion_frames():
             paw = knobs.pop("paw", None)
             key = knobs.pop("key", False)
             offset = knobs.pop("offset", 9 if art == "celebrate" else 0)
+            mirror = knobs.pop("mirror", False)
             body = _deform(art, **knobs)
+            if mirror:
+                body = ImageOps.mirror(body)
             if art == "work":
                 # The focus room uses this complete pose so the short paw stays attached.
                 body = body.copy()
@@ -217,7 +232,7 @@ def write_contact_sheet(destination):
     from PIL import Image, ImageDraw
 
     names = ("散步與嗅聞", "被點到", "開始工作", "等待回答", "工作完成",
-             "抖耳", "輕按", "抬眼", "放鬆")
+             "抖耳", "輕按", "抬眼", "放鬆", "尋找電腦")
     width, height = 216, 231
     sheet = Image.new("RGB", (width * 10 + 24, height * len(names) + 20), "white")
     ink = ImageDraw.Draw(sheet)

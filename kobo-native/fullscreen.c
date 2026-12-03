@@ -19,6 +19,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "reconnect.h"
+
 int open_boboview_frame(const char *etag, char *request, size_t capacity);
 int open_boboview_detail(int slot, const char *revision, const char *etag, char *request, size_t capacity);
 int kobo_english(void);
@@ -74,7 +76,8 @@ struct movement {
     enum phase phase;
     int64_t deadline;
 };
-enum bobo_clip { BOBO_NONE, BOBO_ROAM, BOBO_TAP, BOBO_WORK, BOBO_WAIT, BOBO_DONE, BOBO_EAR, BOBO_KEY, BOBO_GLANCE, BOBO_REST };
+enum bobo_clip { BOBO_NONE, BOBO_ROAM, BOBO_TAP, BOBO_WORK, BOBO_WAIT, BOBO_DONE,
+                 BOBO_EAR, BOBO_KEY, BOBO_GLANCE, BOBO_REST, BOBO_SEARCH };
 enum { BOBO_FRAMES = 10, BOBO_W = 208, BOBO_H = 184, BOBO_TOP = 128, BOBO_TRAVEL = 56,
        RECENT_COMPLETIONS = 256 };
 struct bobo_box {int left, top, right, bottom;};
@@ -90,13 +93,17 @@ static const char *const sample[] = {"idle", "working", "waiting_approval", "don
 static volatile sig_atomic_t stopping;
 
 enum panel { CLOSED, ROOM, MARKET, MARKET_DETAIL };
+enum reconnect_notice { RECONNECT_HIDDEN, RECONNECT_SEARCHING, RECONNECT_OFFLINE };
+enum { RECONNECT_NOTICE_MS = 8000, RECONNECT_LEFT = 40, RECONNECT_TOP = 472,
+       RECONNECT_RIGHT = 584, RECONNECT_BOTTOM = 784 };
 enum timer_stage { TIMER_OFF, FOCUS, BREAK, FOCUS_DONE, BREAK_DONE };
 enum preset { CLASSIC, SHORT, LONG, PRESET_COUNT };
 enum control { NONE, EXIT, SHOW_TIMER, SHOW_MARKET, CLOSE_PANEL,
                START_FOCUS, START_BREAK, PAUSE_TIMER, RESUME_TIMER, END_TIMER,
                TOGGLE_PRESETS, CHOOSE_SHORT, CHOOSE_CLASSIC, CHOOSE_LONG, DISMISS_PRESETS,
                PET_TAP, REPLY_PREVIOUS, REPLY_NEXT, TOGGLE_NOTE,
-               MARKET_CARD_FIRST, MARKET_CARD_LAST=MARKET_CARD_FIRST+5, FIRST_DEMO };
+               MARKET_CARD_FIRST, MARKET_CARD_LAST=MARKET_CARD_FIRST+5,
+               NETWORK_RETRY, FIRST_DEMO };
 enum { MINUTE = 60000, FOCUS_MINUTES = 25, BREAK_MINUTES = 5,
        CYCLE_ROUNDS = 4, LONG_BREAK_MINUTES = 15 };
 static const struct { int focus, rest; } presets[PRESET_COUNT] = {
@@ -119,6 +126,7 @@ struct toolbar_view {
     enum preset preset;
     int round, choosing;
     int market_count;
+    enum reconnect_notice notice;
 };
 
 enum room_scene { ROOM_READY, ROOM_APPROACH, ROOM_OPENING, ROOM_STUDY,
@@ -137,10 +145,10 @@ struct room_motion_atlas {
 };
 
 struct market {
-    int fd, loaded, offline;
+    int fd, loaded, offline, reconnect;
     int64_t next, due;
     size_t sent, used;
-    char etag[ETAG_BYTES], request[320];
+    char etag[ETAG_BYTES], request[512];
     int count, pending;
     char revision[65];
     char reply[FRAME_BYTES + 2048];
@@ -522,7 +530,9 @@ static int has_english_asset(const char *name)
         "striped-mouse-idle", "striped-mouse-working", "striped-mouse-waiting_approval",
         "striped-mouse-done", "striped-mouse-offline"
     };
-    if (strcmp(name, "room-ui") == 0 || strncmp(name, "room-bobo-", 10) == 0 ||
+    if (strcmp(name, "room-ui") == 0 || strcmp(name, "desk-searching") == 0 ||
+        strcmp(name, "desk-disconnected") == 0 ||
+        strncmp(name, "room-bobo-", 10) == 0 ||
         strncmp(name, "boboview-", 9) == 0)
         return strcmp(name, "room-bobo-finish") != 0 && strcmp(name, "room-bobo-break") != 0 &&
                strcmp(name, "room-bobo-wake") != 0 &&
@@ -534,6 +544,7 @@ static int has_english_asset(const char *name)
 }
 
 static int read_pbm(const char *directory, const char *name, uint8_t *bits);
+
 static int read_room_motion(const char *directory, const char *name, int frames, uint8_t *bits);
 static int read_market_walk(const char *directory, uint8_t *bits);
 
@@ -949,7 +960,8 @@ static int paint_bobo(const struct screen *screen, const char *directory, struct
 {
     static const char *const atlases[] = {NULL, "bobo-motion-roam", "bobo-motion-tap",
                                          "bobo-motion-work", "bobo-motion-wait", "bobo-motion-done",
-                                         "bobo-motion-ear", "bobo-motion-key", "bobo-motion-glance", "bobo-motion-rest"};
+                                         "bobo-motion-ear", "bobo-motion-key", "bobo-motion-glance", "bobo-motion-rest",
+                                         "bobo-motion-search"};
     enum { ROW = WIDTH / 8, W = BOBO_W * 3 / 2, H = BOBO_H * 3 / 2 };
     uint8_t layer[ROW * ROAM_BOTTOM] = {0};
     struct bobo_box box = {WIDTH, ROAM_BOTTOM, 0, 0};
@@ -1069,6 +1081,7 @@ static int market_connect(struct market *market, int64_t now)
     market->due = now + 3500;
     market->sent = market->used = 0;
     market->fd = open_boboview_frame(market->etag, market->request, sizeof market->request);
+    market->reconnect = kobo_reconnect_active();
     return market->fd;
 }
 
@@ -1104,7 +1117,7 @@ static void read_market_headers(struct market *market, const char *headers, cons
 }
 
 /* Returns 0 while reading, 1 for a conditional hit, and 2 for a new bitmap. */
-static int market_exchange(struct market *market, int64_t now, const uint8_t **frame)
+static int read_market_exchange(struct market *market, int64_t now, const uint8_t **frame)
 {
     if (now >= market->due)
         return -1;
@@ -1137,7 +1150,8 @@ static int market_exchange(struct market *market, int64_t now, const uint8_t **f
         reply[market->used] = '\0';
         char *body = strstr(reply, "\r\n\r\n");
         int status;
-        if (!body || sscanf(reply, "HTTP/%*s %d", &status) != 1)
+        if (!body || sscanf(reply, "HTTP/%*s %d", &status) != 1 ||
+            !kobo_reconnect_reply(market->request, reply, market->used))
             return -1;
         if (status == 304 && *market->etag) {
             read_market_headers(market, reply, body + 4);
@@ -1161,6 +1175,14 @@ static int market_exchange(struct market *market, int64_t now, const uint8_t **f
         return 2;
     }
     return -1;
+}
+
+static int market_exchange(struct market *market, int64_t now, const uint8_t **frame)
+{
+    int result = read_market_exchange(market, now, frame);
+    if (result < 0)
+        kobo_reconnect_failed(market->request);
+    return result;
 }
 
 static void read_pet_headers(const char *reply, const char *body, enum pose *pose,
@@ -1276,6 +1298,8 @@ static enum control hit_control(int x, int y, int demo, int pet_offset, struct t
         if (x >= 104 && x <= 164)
             return SHOW_MARKET;
     }
+    if (view.notice == RECONNECT_OFFLINE && x >= 55 && x <= 238 && y >= 690 && y <= 747)
+        return NETWORK_RETRY;
     if (demo && y >= 777 && y <= 823 && x >= 34 && x <= 592) {
         int offset = x - 34;
         if (offset % 144 <= 126)
@@ -1343,6 +1367,7 @@ static int read_control(int fd, unsigned rotation, int demo, struct touch_state 
         int moved = touch->moved;
         *touch = (struct touch_state){.x = -1, .y = -1, .slot = touch->slot};
         int in_reply = reply->count > 1 && reply->note != NOTE_VISIBLE && view.panel == CLOSED &&
+                       view.notice == RECONNECT_HIDDEN &&
                        start_x >= REPLY_LEFT && start_x < REPLY_RIGHT &&
                        start_y >= reply->top && start_y <= REPLY_RAIL_BOTTOM;
         if (moved) {
@@ -1353,6 +1378,7 @@ static int read_control(int fd, unsigned rotation, int demo, struct touch_state 
         if (in_reply && start_x >= REPLY_RAIL_X)
             return start_y >= (reply->top + REPLY_RAIL_BOTTOM) / 2 ? REPLY_NEXT : REPLY_PREVIOUS;
         if (reply->note != NO_NOTE && view.panel == CLOSED &&
+            view.notice == RECONNECT_HIDDEN &&
             start_x >= NOTE_HIT_LEFT && start_x < NOTE_HIT_RIGHT &&
             start_y >= NOTE_HIT_TOP && start_y < NOTE_HIT_BOTTOM)
             return TOGGLE_NOTE;
@@ -1516,9 +1542,14 @@ static enum bobo_clip bobo_pose(enum pose pose)
     return pose == IDLE_POSE ? BOBO_ROAM : BOBO_NONE;
 }
 
+static int bobo_short_gesture(enum bobo_clip clip)
+{
+    return clip >= BOBO_EAR && clip <= BOBO_REST;
+}
+
 static int bobo_frame_ms(enum bobo_clip clip, int index)
 {
-    if (clip >= BOBO_EAR)
+    if (bobo_short_gesture(clip))
         return 240;
     static const int holds[][BOBO_FRAMES] = {
         [BOBO_ROAM] = {[3] = 310, [5] = 370, [7] = 520, [8] = 340},
@@ -1526,6 +1557,7 @@ static int bobo_frame_ms(enum bobo_clip clip, int index)
         [BOBO_WORK] = {[4] = 340, [7] = 320},
         [BOBO_WAIT] = {[5] = 460, [7] = 420},
         [BOBO_DONE] = {[2] = 300, [5] = 540, [7] = 400},
+        [BOBO_SEARCH] = {180, 380, 200, 420, 270, 200, 200, 430, 300, 440},
     };
     int duration = holds[clip][index];
     return duration ? duration : 260;
@@ -1555,9 +1587,9 @@ static void bobo_settle(struct bobo_motion *bobo, enum pose pose)
 
 static int bobo_advance(struct bobo_motion *bobo, struct movement *move, enum pose pose, int64_t now)
 {
-    if (bobo->index == (bobo->clip >= BOBO_EAR ? 2 : BOBO_FRAMES - 1)) {
+    if (bobo->index == (bobo_short_gesture(bobo->clip) ? 2 : BOBO_FRAMES - 1)) {
         bobo->deadline = 0;
-        if (bobo->clip >= BOBO_EAR || (bobo->clip == BOBO_TAP && pose != IDLE_POSE)) {
+        if (bobo_short_gesture(bobo->clip) || (bobo->clip == BOBO_TAP && pose != IDLE_POSE)) {
             bobo_settle(bobo, pose);
             return 1;
         }
@@ -1617,6 +1649,11 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
     uint8_t idle_frame[FRAME_BYTES];
     uint8_t atlas[FRAME_BYTES];
     uint8_t room_atlas[FRAME_BYTES], room_layer[FRAME_BYTES];
+    static uint8_t reconnect_art[FRAME_BYTES];
+    enum reconnect_notice cached_notice = RECONNECT_HIDDEN;
+    int reconnect_ui = !demo && pet && kobo_reconnect_active();
+    int64_t searching_until = 0;
+    int search_animation_pending = 0;
     uint8_t work_ready[FRAME_BYTES];
     int has_work = !pet && local_frame(directory, pet, "work-ready", work_ready) == 0;
     int showing_work = 0;
@@ -1675,11 +1712,15 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
             if (motion_deadline && (deferred || deadline < 0 || motion_deadline < deadline))
                 deadline = motion_deadline;
         }
-        if (view.panel == CLOSED && !move.deadline && !bobo.deadline && !showing_work &&
+        if (view.panel == CLOSED && view.notice == RECONNECT_HIDDEN &&
+            !move.deadline && !bobo.deadline && !showing_work &&
             (pose == IDLE_POSE || pose == DONE_POSE || (pet && (pose == WORK_POSE || pose == ATTENTION_POSE))) &&
             (deadline < 0 || next_idle < deadline))
             deadline = next_idle;
         int64_t now = milliseconds();
+        if (view.panel == CLOSED && view.notice == RECONNECT_SEARCHING &&
+            (deadline < 0 || searching_until < deadline))
+            deadline = searching_until;
         if (view.panel == ROOM && room.deadline && (deadline < 0 || room.deadline < deadline))
             deadline = room.deadline;
         if (view.panel == ROOM && timer.reminder && (deadline < 0 || timer.reminder < deadline))
@@ -1716,6 +1757,14 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
             market_disconnect(&pet_fetch);
             reply_target = requested_page = 0;
             toggle_note = 1;
+            next_fetch = now;
+        }
+        if (control == NETWORK_RETRY) {
+            market_disconnect(&pet_fetch);
+            reply_target = requested_page = toggle_note = 0;
+            kobo_reconnect_retry();
+            searching_until = now + RECONNECT_NOTICE_MS;
+            search_animation_pending = 1;
             next_fetch = now;
         }
         enum panel panel = toolbar_control(view.panel, &timer, control, now);
@@ -1793,6 +1842,8 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                     result = market_exchange(&market, now, &frame);
                 if (result) {
                     market_disconnect(&market);
+                    if (result < 0 && market.reconnect)
+                        market.next = now + MARKET_DETAIL_RETRY;
                     if (paint_market(screen, &market, frame, market_offline, result < 0, market_walk.next != 0) < 0)
                         return -1;
                 }
@@ -1911,6 +1962,8 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
             }
             if (fetched >= 0) {
                 last_contact = milliseconds();
+                searching_until = 0;
+                search_animation_pending = 0;
                 offline = 0;
                 changed = changed || fetched > 0;
                 start_work |= begins_work(last_online_pose, pose);
@@ -1920,6 +1973,11 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                     if (pet ? fresh : strcmp(last_completion, incoming.id))
                         motion = JUMP;
                     memcpy(last_completion, incoming.id, sizeof last_completion);
+                }
+            } else if (reconnect_ui && fetched == -1) {
+                if (!searching_until) {
+                    searching_until = now + RECONNECT_NOTICE_MS;
+                    search_animation_pending = 1;
                 }
             } else if (fetched == -1 && reply.count <= 1 && reply.note == NO_NOTE &&
                        !offline && milliseconds() - last_contact >= 25000) {
@@ -1956,12 +2014,30 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                 move = (struct movement){0};
             continue;
         }
+        if (searching_until)
+            updated.notice = now < searching_until ? RECONNECT_SEARCHING : RECONNECT_OFFLINE;
+        int notice_changed = view.notice != updated.notice;
         view = updated;
         if (pet) {
             int entire = returning;
             int draw_bobo = 1;
             int entering_wait = pose == ATTENTION_POSE && pose != previous_pose;
-            if (entire) {
+            if (view.notice != RECONNECT_HIDDEN) {
+                if (notice_changed || entire) {
+                    move.x = move.mirror = 0;
+                    if (view.notice == RECONNECT_SEARCHING && search_animation_pending) {
+                        bobo_start(&bobo, &move, BOBO_SEARCH, 0, now);
+                    } else {
+                        bobo.clip = BOBO_SEARCH;
+                        bobo.index = BOBO_FRAMES - 1;
+                        bobo.deadline = 0;
+                    }
+                    search_animation_pending = 0;
+                } else {
+                    draw_bobo = bobo.deadline && now >= bobo.deadline
+                        ? bobo_advance(&bobo, &move, pose, now) : 0;
+                }
+            } else if (entire) {
                 if (pose != ATTENTION_POSE)
                     bobo.hide_calculator = 0;
                 bobo_settle(&bobo, pose);
@@ -1973,7 +2049,7 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                 bobo_start(&bobo, &move, BOBO_WAIT, bobo.hide_calculator ? 4 : 0, now);
             } else if (start_work) {
                 bobo_start(&bobo, &move, BOBO_WORK, 0, now);
-            } else if (pose != previous_pose) {
+            } else if (pose != previous_pose || notice_changed) {
                 bobo_settle(&bobo, pose);
                 next_idle = now + bobo_quiet_ms(pose, now);
             } else if (control == PET_TAP) {
@@ -1992,11 +2068,29 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
                 draw_bobo = 0;
             }
             /* Show state changes before painting the next frame, even during a walk. */
-            if (changed || entire) {
+            if (changed || entire)
                 paint_region(screen, bits, 0, ROAM_BOTTOM, WIDTH, HEIGHT);
-                if (!entire && refresh_region(screen, 0, 0, ROAM_BOTTOM, WIDTH, HEIGHT) < 0)
-                    return -1;
+            if (changed || entire || notice_changed) {
+                const uint8_t *dialog = bits;
+                if (view.notice != RECONNECT_HIDDEN) {
+                    const char *name = view.notice == RECONNECT_SEARCHING ? "desk-searching" : "desk-disconnected";
+                    if (view.notice == cached_notice || read_pbm(directory, name, reconnect_art) == 0) {
+                        cached_notice = view.notice;
+                        dialog = reconnect_art;
+                    } else {
+                        cached_notice = RECONNECT_HIDDEN;
+                    }
+                }
+                if (notice_changed || dialog != bits)
+                    paint_region(screen, dialog, RECONNECT_LEFT, RECONNECT_TOP,
+                                 RECONNECT_RIGHT, RECONNECT_BOTTOM);
             }
+            if (changed && !entire && refresh_region(screen, 0, 0, ROAM_BOTTOM, WIDTH, HEIGHT) < 0)
+                return -1;
+            if (notice_changed && !changed && !entire &&
+                refresh_region(screen, 0, RECONNECT_LEFT, RECONNECT_TOP,
+                               RECONNECT_RIGHT, RECONNECT_BOTTOM) < 0)
+                return -1;
             if (draw_bobo && paint_bobo(screen, directory, &bobo, &move, bits, entire) < 0)
                 return -1;
             if (entire && refresh_region(screen, 0, 0, 0, WIDTH, HEIGHT) < 0)

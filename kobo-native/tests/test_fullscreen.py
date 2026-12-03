@@ -64,11 +64,12 @@ const {instance} = await WebAssembly.instantiate(bytes, {env: {
         return 0;
     }
 }});
-for (const locale of ["zh-TW", "en"]) for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10]) for (const rotation of [0, 2]) {
+for (const locale of ["zh-TW", "en"]) for (const demo of [1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) for (const rotation of [0, 2]) {
     if (locale === "en" && demo === 2) continue; // Rice is hidden from the current app.
     english = locale === "en";
     instance.exports.test(demo, rotation, english);
-    console.log("Passed", demo === 10 ? "boboView detail, empty tap and network recovery" :
+    console.log("Passed", demo === 11 ? "Inline searching, offline retry and recovery" :
+                          demo === 10 ? "boboView detail, empty tap and network recovery" :
                           demo === 9 ? "Pomodoro presets, four rounds and long break" :
                           demo === 8 ? "Desk note toggle, reply position and state changes" :
                           demo === 7 ? "Inline reply gestures, local refresh and stale responses" :
