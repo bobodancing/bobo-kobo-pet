@@ -219,8 +219,12 @@ static void make_detail_bitmap(uint8_t *bits,int revision)
     CHECK(asset(-1,"boboview-detail-loading",bits)==0);
     bits[150*(WIDTH/8)+40/8]^=0x80;
     bits[760*(WIDTH/8)+40/8]^=0x80;
-    if (revision==2)
+    if (revision>=2)
         bits[420*(WIDTH/8)+40/8]^=0x80;
+    if (revision>=3)
+        bits[183*(WIDTH/8)+88/8]^=0x80;
+    if (revision>=4)
+        bits[498*(WIDTH/8)+88/8]^=0x80;
 }
 static int market_exchange(struct market *market,int64_t now,const uint8_t **frame)
 {
@@ -228,8 +232,8 @@ static int market_exchange(struct market *market,int64_t now,const uint8_t **fra
     if (market->count==-1) {
         market->pending=detail_calls==2;
         if (detail_calls==1 || detail_calls==4) return -1;
-        if (detail_calls==5) return 1;
-        make_detail_bitmap((uint8_t *)market->reply,detail_calls-1);
+        if (detail_calls==5 || detail_calls==8) return 1;
+        make_detail_bitmap((uint8_t *)market->reply,detail_calls>=6?detail_calls-3:detail_calls-1);
         *frame=(const uint8_t *)market->reply;
         return 2;
     }
@@ -648,8 +652,11 @@ static const struct action_event detail_events[] = {
     DETAIL_VIEW(11250,2,0,1,0),
     DETAIL_VIEW(71260,2,1,0,0),
     DETAIL_VIEW(79300,2,0,0,0),
-    TAP(79400,530,52),MARKET_VIEW(79460,"boboview-demo",0,0,0,0),
-    TAP(79500,530,52),TAP(79600,550,50)
+    DETAIL_VIEW(139300,3,0,1,0),
+    DETAIL_VIEW(199300,4,0,1,0),
+    DETAIL_VIEW(259300,4,0,0,0),
+    TAP(259400,530,52),MARKET_VIEW(259460,"boboview-demo",0,0,0,0),
+    TAP(259500,530,52),TAP(259600,550,50)
 };
 static const struct action_event market_demo_events[] = {
     TAP(1200,134,50),MARKET_WALK_VIEW(1250,"boboview-demo",0,0,24,0,-1,0),
@@ -1086,7 +1093,7 @@ EXPORT(test) int test(int demo,int rotate,int english)
     CHECK(display_loop(&fake,1,-1,"",offline_demo,pet,base_bits)==0);
     if (demo==3) CHECK(market_calls==6);
     if (demo==4) CHECK(market_calls==0);
-    if (detail_test) CHECK(detail_calls==5);
+    if (detail_test) CHECK(detail_calls==8);
     CHECK(event_index==event_count);
     if (demo==2) CHECK(reaches==1 && presses==2);
     return 0;

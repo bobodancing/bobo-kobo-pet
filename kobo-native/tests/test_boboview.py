@@ -1,6 +1,6 @@
 """Drive providers, the paired HTTP routes and watchlist persistence with fixtures."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from http.client import HTTPConnection
 from io import BytesIO
@@ -13,18 +13,21 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 from kindle_codex_panel.boboview import (
     TAIPEI, Card, Item, Providers, QuoteError, Watchlist, WatchlistConflict, detail_pbm,
-    observe_price, price_rule, selections, snapshot_pbm,
+    _market_chart, observe_price, price_rule, selections, snapshot_pbm,
 )
-from kindle_codex_panel.boboview_sources import ALPACA, ALPACA_ASSETS, EXCHANGES, FUGLE, Intraday, KrakenFeed, _json_get
+from kindle_codex_panel.boboview_sources import (
+    ALPACA, ALPACA_ASSETS, ALPACA_BARS, ALPACA_CALENDAR, EXCHANGES, FUGLE, KRAKEN_OHLC,
+    Intraday, KrakenFeed, _json_get,
+)
 from kindle_codex_panel.server import build_server
 
 
@@ -33,6 +36,106 @@ MICROS = int(NOW.timestamp() * 1_000_000)
 
 
 class Quotes(unittest.TestCase):
+    def test_alpaca_chart_calendar_and_completed_iex_bars(self):
+        calendar = [
+            {"date": day, "open": "09:30", "close": close} for day, close in (
+                ("2026-03-06", "16:00"), ("2026-03-09", "16:00"), ("2026-10-30", "16:00"),
+                ("2026-11-02", "16:00"), ("2026-11-25", "16:00"),
+                ("2026-11-27", "13:00"), ("2026-11-30", "16:00"),
+            )
+        ]
+        requests = []
+
+        def get(url, headers):
+            self.assertEqual(headers, {"APCA-API-KEY-ID": "key", "APCA-API-SECRET-KEY": "secret"})
+            endpoint, query = url.split("?")
+            query = {key: value[0] for key, value in parse_qs(query).items()}
+            if endpoint == ALPACA_CALENDAR:
+                requests.append(("calendar", query))
+                return [row for row in calendar if query["start"] <= row["date"] <= query["end"]]
+            self.assertEqual(endpoint, ALPACA_BARS)
+            self.assertEqual((query["feed"], query["timeframe"]), ("iex", "5Min"))
+            requests.append(("bars", query))
+            first, last = (datetime.fromisoformat(query[key]) for key in ("start", "end"))
+            if query.get("page_token"):
+                self.assertEqual(query["page_token"], "second")
+                rows = [(last, "110")]
+                token = None
+            else:
+                rows = [(first, "100"), (first - timedelta(minutes=5), "98"),
+                        (last + timedelta(minutes=5), "999"), (first + timedelta(seconds=1), "1000")]
+                token = "second" if last > first else None
+            return {"bars": {query["symbols"]: [{"t": t.isoformat(), "c": v} for t, v in rows]},
+                    "next_page_token": token}
+
+        provider = Providers(alpaca_key="key", alpaca_secret="secret", get=get)
+        item = Item("US", "TSLA", "Tesla", "USD")
+        for utc, day, opening, closing, count, live in (
+            ("2026-03-06T14:35", "2026-03-06", "14:30", "21:00", 1, True),
+            ("2026-03-09T13:33", "2026-03-09", "13:30", "20:00", 0, True),
+            ("2026-03-09T13:35", "2026-03-09", "13:30", "20:00", 1, True),
+            ("2026-03-09T13:47", "2026-03-09", "13:30", "20:00", 2, True),
+            ("2026-03-09T20:00", "2026-03-09", "13:30", "20:00", 2, False),
+            ("2026-10-30T13:35", "2026-10-30", "13:30", "20:00", 1, True),
+            ("2026-11-02T14:35", "2026-11-02", "14:30", "21:00", 1, True),
+            ("2026-11-26T17:00", "2026-11-25", "14:30", "21:00", 2, False),
+            ("2026-11-27T16:59", "2026-11-27", "14:30", "18:00", 2, True),
+            ("2026-11-27T18:20", "2026-11-27", "14:30", "18:00", 2, False),
+            ("2026-11-29T18:20", "2026-11-27", "14:30", "18:00", 2, False),
+            ("2026-11-30T14:00", "2026-11-27", "14:30", "18:00", 2, False),
+        ):
+            with self.subTest(utc=utc):
+                now = datetime.fromisoformat(utc + "+00:00")
+                requests.clear()
+                chart = provider.intraday(item if live else Item("US", "SPY", "SPY", "USD"), now)
+                self.assertEqual((str(chart.day), len(chart.points), chart.live), (day, count, live))
+                self.assertEqual(chart.start.astimezone(timezone.utc).strftime("%H:%M"), opening)
+                self.assertEqual(chart.end.astimezone(timezone.utc).strftime("%H:%M"), closing)
+                self.assertGreater(chart.refresh_at, now)
+                bars = [query for kind, query in requests if kind == "bars"]
+                if count:
+                    cap = min(now.replace(minute=now.minute // 5 * 5), chart.end)
+                    self.assertEqual(chart.points[-1][0], cap)
+                    self.assertEqual(chart.points[0][1], Decimal("100"))
+                    self.assertEqual(datetime.fromisoformat(bars[0]["end"]), cap - timedelta(minutes=5))
+                else:
+                    self.assertEqual(bars, [])
+                if utc in {"2026-03-09T13:35", "2026-03-09T13:47", "2026-03-09T20:00", "2026-11-27T18:20"}:
+                    self.assertNotIn("calendar", [kind for kind, _ in requests])
+        with self.assertRaisesRegex(QuoteError, "缺少 Alpaca"):
+            Providers().intraday(item, NOW)
+
+    def test_kraken_chart_checks_pair_and_excludes_in_progress_candle(self):
+        now = datetime(2026, 12, 1, 0, 8, tzinfo=TAIPEI)
+        end = now.replace(minute=5)
+        start = end - timedelta(days=1)
+        requested = []
+
+        def get(url, headers):
+            endpoint, query = url.split("?")
+            self.assertEqual(endpoint, KRAKEN_OHLC)
+            self.assertIsNone(headers)
+            query = parse_qs(query)
+            symbol = query["pair"][0]
+            requested.append(symbol)
+            self.assertEqual(query, {"pair": [symbol], "interval": ["5"], "assetVersion": ["1"],
+                                     "since": [str(int(start.timestamp()))]})
+            rows = [[int(when.timestamp()), "0", "0", "0", close] for when, close in (
+                (start - timedelta(minutes=5), "91"), (start, "100"),
+                (end - timedelta(minutes=15), "101"), (end - timedelta(minutes=5), "102"),
+                (end - timedelta(minutes=5), "999"),  # The last row is excluded even with a usable time.
+            )]
+            return {"error": [], "result": {"last": 1, (symbol if symbol != "ETH/USD" else "BTC/USD"): rows}}
+
+        for symbol in ("BTC/USD", "SOL/USD"):
+            chart = Providers(get=get).intraday(Item("KRAKEN", symbol, symbol, "USD"), now)
+            self.assertEqual((chart.start, chart.end, chart.refresh_at), (start, end, end + timedelta(minutes=5)))
+            self.assertEqual([value for _, value in chart.points], list(map(Decimal, (100, 101, 102))))
+            self.assertNotEqual(chart.points[-2][0].date(), chart.points[-1][0].date())
+        with self.assertRaisesRegex(QuoteError, "走勢標的與請求不符"):
+            Providers(get=get).intraday(Item("KRAKEN", "ETH/USD", "ETH", "USD"), now)
+        self.assertEqual(requested, ["BTC/USD", "SOL/USD", "ETH/USD"])
+
     def test_intraday_validates_session_and_uses_real_candles(self):
         day = NOW.date() - timedelta(days=1)
         first = NOW.replace(hour=9, minute=0) - timedelta(days=1)
@@ -63,6 +166,26 @@ class Quotes(unittest.TestCase):
         payload["data"] = [{"date": early.isoformat(), "close": "1111"}]
         with self.assertRaisesRegex(QuoteError, "分時資料不足"):
             provider.intraday(item)
+
+    def test_detail_renders_gaps_and_updates_only_the_changed_region(self):
+        start = NOW - timedelta(hours=1)
+        points = tuple((start + timedelta(minutes=m), Decimal(p)) for m, p in ((5, 10), (10, 12), (20, 14), (25, 11)))
+        chart = Intraday(start.date(), points, start, NOW)
+        item = Item("US", "SPY", "SPDR S&P 500 ETF", "USD", price_rule({"operator": "gte", "price": "13"}))
+        card = Card(item, "IEX 行情", Decimal("14"), time=NOW)
+        draw = Mock(wraps=ImageDraw.Draw(Image.new("L", (632, 840), 255)))
+        _market_chart(draw, chart, item.alert, None)
+        widths = [call.kwargs.get("width") for call in draw.line.call_args_list]
+        self.assertEqual(widths.count(3), 2)  # Two connected runs with the missing interval left blank.
+        self.assertIn(2, widths)  # Alert threshold remains dashed.
+        for language in ("zh-TW", "en"):
+            settings = {"today": NOW.date(), "language": language}
+            first = detail_pbm(card, chart, **settings)
+            new_quote = detail_pbm(Card(item, "IEX 行情", Decimal("14.65"), time=NOW), chart, **settings)
+            self.assertLess(rectangle_diffs(first, new_quote)[3], 320)
+            new_chart = detail_pbm(card, Intraday(start.date(), points[:-1], start, NOW), **settings)
+            left, top, right, bottom = rectangle_diffs(first, new_chart)
+            self.assertTrue(320 <= top < bottom <= 712 and 0 <= left < right < 608)
 
     def test_price_crossing_requires_new_fresh_observations(self):
         threshold = Decimal("1120")
@@ -286,6 +409,9 @@ class FixtureProviders:
     def modes(self):
         return {"TW": "測試模式"}
 
+    def intraday(self, item, now):
+        raise QuoteError("分時資料不足")
+
     def updates(self, items, now):
         result = {}
         for item in items:
@@ -369,7 +495,7 @@ class WatchlistTests(unittest.TestCase):
         started, release = Event(), Event()
         calls = []
 
-        def chart(item):
+        def chart(item, now):
             calls.append(item.symbol)
             started.set()
             release.wait(2)
@@ -379,7 +505,6 @@ class WatchlistTests(unittest.TestCase):
         self.addCleanup(self.watchlist.chart_pool.shutdown)
         try:
             self.assertIsNone(self.watchlist.detail(6, layout))
-            self.assertFalse(self.watchlist.detail(1, layout)[2])
             self.assertEqual(calls, [])
             pending = self.watchlist.detail(0, layout)
             self.assertTrue(pending[2] and started.wait(1))
@@ -395,6 +520,84 @@ class WatchlistTests(unittest.TestCase):
         self.assertFalse(result[2])
         self.assertNotEqual(result[0], pending[0])
         self.assertEqual(calls, ["2330"])
+
+    def test_mixed_details_keep_previous_chart_across_refresh_failure(self):
+        now = NOW
+        self.watchlist.clock = lambda: now
+        self.watchlist.save([{"market": "US", "symbol": "TSLA"}, {"market": "KRAKEN", "symbol": "SOL/USD"}])
+        layout = self.watchlist.overview()[3]
+        calls = []
+        slow, release = Event(), Event()
+        state = None
+
+        def fetch(item, requested_at):
+            calls.append((item.symbol, requested_at))
+            if item.market == "US" and state:
+                slow.set()
+                self.assertTrue(release.wait(2))
+                if state == "timeout":
+                    raise QuoteError("查詢逾時")
+                if state == "limit":
+                    raise QuoteError("供應商查詢過於頻繁", 429)
+            opening = NOW - timedelta(hours=1)
+            price = Decimal(100 if item.market == "US" else 50)
+            points = ((opening + timedelta(minutes=5), price),
+                      (requested_at, price + Decimal(3 if state else 1)))
+            return Intraday(requested_at.date(), points, opening, NOW + timedelta(hours=2),
+                            requested_at + timedelta(minutes=5))
+
+        self.providers.intraday = fetch
+        self.addCleanup(self.watchlist.chart_pool.shutdown)
+
+        def settled(slot):
+            deadline = monotonic() + 2
+            while monotonic() < deadline:
+                result = self.watchlist.detail(slot, layout)
+                if not result[2]:
+                    return result
+                sleep(0.015)
+            self.fail("Chart request did not finish")
+
+        self.assertEqual(calls, [])
+        self.assertTrue(self.watchlist.detail(0, layout)[2])
+        first = settled(0)
+        other = settled(1)
+        self.assertNotEqual(first[0], other[0])
+        now += timedelta(minutes=4)
+        self.assertEqual(self.watchlist.detail(0, layout), first)
+        self.assertEqual([symbol for symbol, _ in calls], ["TSLA", "SOL/USD"])
+
+        for state, pause in (("timeout", 30), ("limit", 60), ("success", 0)):
+            with self.subTest(state=state):
+                now += timedelta(minutes=1) if state == "timeout" else timedelta(seconds=retry)
+                slow.clear()
+                release.clear()
+                previous = first if state == "timeout" else failed
+                during = self.watchlist.detail(0, layout)
+                try:
+                    self.assertTrue(during[2] and slow.wait(1))
+                    self.assertEqual(during[:2], previous[:2])
+                    self.assertTrue(self.watchlist.detail(0, layout, "en")[2])
+                    self.assertEqual(sum(symbol == "TSLA" for symbol, _ in calls),
+                                     {"timeout": 2, "limit": 3, "success": 4}[state])
+                    # Switching cards while TSLA is blocked never returns the TSLA image.
+                    self.assertNotEqual(settled(1)[0], during[0])
+                finally:
+                    release.set()
+                failed = settled(0)
+                if state != "success":
+                    # Stale status appears beside the original data time and preserves every plot pixel.
+                    box = rectangle_diffs(first[1], failed[1])
+                    self.assertIsNotNone(box)
+                    self.assertGreaterEqual(box[1], 690)
+                    now += timedelta(seconds=pause - 1)
+                    self.assertEqual(self.watchlist.detail(0, layout), failed)
+                    retry = 1
+                else:
+                    box = rectangle_diffs(first[1], failed[1])
+                    self.assertIsNotNone(box)
+                    self.assertGreaterEqual(box[1], 320)
+                    self.assertLessEqual(box[3], 712)
 
     def test_legacy_manifest_keeps_order_and_unsupported_pair(self):
         self.path.write_text(json.dumps([
@@ -481,7 +684,12 @@ class WatchlistTests(unittest.TestCase):
         overview = request("GET", frame)[1]
         self.assertEqual(overview["X-BoboView-Count"], "6")
         detail = f"/panel/4321/kobo/boboview-detail.pbm?slot=1&revision={overview['X-BoboView-Revision']}"
-        code, detail_headers, bitmap = request("GET", detail)
+        deadline = monotonic() + 2
+        while True:
+            code, detail_headers, bitmap = request("GET", detail)
+            if detail_headers["X-BoboView-Pending"] == "0" or monotonic() >= deadline:
+                break
+            sleep(0.015)
         self.assertEqual((code, len(bitmap), detail_headers["X-BoboView-Pending"]), (200, 66371, "0"))
         self.assertEqual(request("GET", detail, {"If-None-Match": detail_headers["ETag"]})[0], 304)
         self.assertEqual(request("GET", detail + "&slot=2")[0], 404)

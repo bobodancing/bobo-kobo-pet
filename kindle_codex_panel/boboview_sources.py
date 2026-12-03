@@ -1,8 +1,8 @@
 """Read-only market-data adapters for the Windows dashboard."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 import json
@@ -24,7 +24,11 @@ TAIPEI = timezone(timedelta(hours=8))
 FUGLE = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/"
 ALPACA = "https://data.alpaca.markets/v2/stocks/snapshots"
 ALPACA_ASSETS = "https://paper-api.alpaca.markets/v2/assets/"
+ALPACA_BARS = "https://data.alpaca.markets/v2/stocks/bars"
+ALPACA_CALENDAR = "https://paper-api.alpaca.markets/v2/calendar"
 KRAKEN = "wss://ws.kraken.com/v2"
+KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
+CHART_INTERVAL = timedelta(minutes=5)
 EXCHANGES = {
     "TWSE": "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
     "TPEx": "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
@@ -76,6 +80,15 @@ class Card:
 class Intraday:
     day: date
     points: tuple
+    start: Optional[datetime] = None
+    end: Optional[datetime] = None
+    refresh_at: Optional[datetime] = field(default=None, compare=False)
+    live: bool = False
+
+
+def _chart_boundary(now):
+    # Five-minute bars are keyed to the start of the interval on both providers.
+    return now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
 
 
 def text_field(value, limit):
@@ -451,6 +464,9 @@ class Providers:
         self.kraken = kraken or KrakenFeed()
         self.alpaca_headers = ({"APCA-API-KEY-ID": alpaca_key.strip(), "APCA-API-SECRET-KEY": alpaca_secret.strip()}
                                if alpaca_key.strip() and alpaca_secret.strip() else {})
+        self.calendar_lock = Lock()
+        self.calendar_day = None
+        self.calendar_sessions = ()
         self.tw_mode = "官方收盤（缺少富果金鑰）" if not self.key else "富果盤中待更新"
         self.us_mode = "IEX 行情待更新" if self.alpaca_headers else "缺少 Alpaca 金鑰"
 
@@ -529,9 +545,15 @@ class Providers:
             raise QuoteError("富果查無此代號")
         return data
 
-    def intraday(self, item):
-        if item.market != "TW" or not MARKETS["TW"].fullmatch(item.symbol):
-            raise QuoteError("目前只提供台股分時")
+    def intraday(self, item, now=None):
+        pattern = MARKETS.get(item.market)
+        if pattern is None or not pattern.fullmatch(item.symbol):
+            raise QuoteError("找不到代號或交易對")
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        if item.market == "US":
+            return self._us_intraday(item.symbol, now)
+        if item.market == "KRAKEN":
+            return self._kraken_intraday(item.symbol, now)
         data = self._tw("candles", item.symbol, "?timeframe=1")
         day, rows = _table_day(data.get("date")), data.get("data")
         if day is None or not isinstance(rows, list):
@@ -546,6 +568,112 @@ class Providers:
         if len(points) < 2:
             raise QuoteError("分時資料不足")
         return Intraday(day, tuple(sorted(points.items())))
+
+    def _us_sessions(self, today, eastern):
+        with self.calendar_lock:
+            if self.calendar_day == today:
+                return self.calendar_sessions
+            query = urlencode({"start": today - timedelta(days=14), "end": today + timedelta(days=7)})
+            rows = self.get(ALPACA_CALENDAR + "?" + query, self.alpaca_headers)
+            if not isinstance(rows, list):
+                raise QuoteError("供應商回應格式錯誤")
+            sessions = []
+            try:
+                for row in rows:
+                    day = date.fromisoformat(row["date"])
+                    opening = datetime.combine(day, time.fromisoformat(row["open"]), eastern)
+                    closing = datetime.combine(day, time.fromisoformat(row["close"]), eastern)
+                    if opening >= closing:
+                        raise ValueError
+                    sessions.append((opening, closing))
+            except (KeyError, TypeError, ValueError):
+                raise QuoteError("供應商回應格式錯誤") from None
+            self.calendar_day = today
+            self.calendar_sessions = tuple(sorted(sessions))
+            return self.calendar_sessions
+
+    def _us_intraday(self, symbol, now):
+        if not self.alpaca_headers:
+            raise QuoteError("缺少 Alpaca 金鑰")
+        try:
+            eastern = ZoneInfo("America/New_York")
+        except ZoneInfoNotFoundError:
+            raise QuoteError("請在 Windows 安裝 tzdata") from None
+        today = now.astimezone(eastern).date()
+        sessions = self._us_sessions(today, eastern)
+        session = next(((opening, closing) for opening, closing in reversed(sessions) if opening <= now), None)
+        if session is None:
+            raise QuoteError("查無美股交易時段")
+        opening, closing = session
+        boundary = _chart_boundary(now)
+        cutoff = min(boundary, closing)
+        if now < closing:
+            refresh_at = min(boundary + CHART_INTERVAL, closing)
+        else:
+            tomorrow = datetime.combine(today + timedelta(days=1), time.min, eastern)
+            refresh_at = next((start for start, _ in sessions if start > now), tomorrow)
+        points = {}
+        if cutoff >= opening + CHART_INTERVAL:
+            query = {"symbols": symbol, "feed": "iex", "timeframe": "5Min",
+                     "start": opening.astimezone(timezone.utc).isoformat(),
+                     "end": (cutoff - CHART_INTERVAL).astimezone(timezone.utc).isoformat()}
+            pages = 1
+            while True:
+                payload = self.get(ALPACA_BARS + "?" + urlencode(query), self.alpaca_headers)
+                if not isinstance(payload, dict) or not isinstance(payload.get("bars"), dict):
+                    raise QuoteError("供應商回應格式錯誤")
+                bars = payload["bars"]
+                if bars.keys() - {symbol} or not isinstance(bars.get(symbol, []), list):
+                    raise QuoteError("供應商回應格式錯誤")
+                for row in bars.get(symbol, []):
+                    if not isinstance(row, dict):
+                        continue
+                    stamp, price = _stamp(row.get("t")), _positive(row.get("c"))
+                    if stamp is None or price is None or not opening <= stamp < cutoff:
+                        continue
+                    end = stamp + CHART_INTERVAL
+                    if end <= cutoff and not (stamp - opening) % CHART_INTERVAL:
+                        points[end.astimezone(eastern)] = price
+                token = payload.get("next_page_token")
+                if not token:
+                    break
+                # A regular session contains at most 78 bars per symbol.
+                if not isinstance(token, str) or token == query.get("page_token") or pages >= 78:
+                    raise QuoteError("供應商回應格式錯誤")
+                query["page_token"] = token
+                pages += 1
+        return Intraday(opening.date(), tuple(sorted(points.items())), opening, closing, refresh_at, now < closing)
+
+    def _kraken_intraday(self, symbol, now):
+        end = _chart_boundary(now)
+        start = end - timedelta(days=1)
+        first_stamp, end_stamp = int(start.timestamp()), int(end.timestamp())
+        query = urlencode({"pair": symbol, "assetVersion": 1, "interval": 5, "since": first_stamp})
+        payload = self.get(KRAKEN_OHLC + "?" + query, None)
+        if not isinstance(payload, dict) or not isinstance(payload.get("error"), list):
+            raise QuoteError("供應商回應格式錯誤")
+        errors = payload["error"]
+        if errors:
+            if any("rate limit" in str(error).lower() or "throttled" in str(error).lower() for error in errors):
+                raise QuoteError("供應商查詢過於頻繁", 429)
+            if "EQuery:Unknown asset pair" in errors:
+                raise QuoteError("Kraken 不支援此交易對")
+            raise QuoteError("供應商暫時無法提供資料")
+        result = payload.get("result")
+        if not isinstance(result, dict) or set(result) - {"last"} != {symbol} or not isinstance(result[symbol], list):
+            raise QuoteError("走勢標的與請求不符")
+        points = {}
+        step = int(CHART_INTERVAL.total_seconds())
+        for row in result[symbol][:-1]:  # The API always includes the in-progress candle last.
+            if not isinstance(row, list) or len(row) < 5 or type(row[0]) is not int:
+                continue
+            stamp, price = row[0], _positive(row[4])
+            if first_stamp <= stamp <= end_stamp - step and stamp % step == 0 and price is not None:
+                points[datetime.fromtimestamp(stamp + step, TAIPEI)] = price
+        if not points:
+            raise QuoteError("分時資料不足")
+        return Intraday(end.astimezone(TAIPEI).date(), tuple(sorted(points.items())),
+                        start.astimezone(TAIPEI), end.astimezone(TAIPEI), end + CHART_INTERVAL)
 
     def _official_symbol(self, symbol, reason):
         tables, errors = self.official.read()

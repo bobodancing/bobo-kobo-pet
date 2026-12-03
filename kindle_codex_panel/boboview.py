@@ -1,9 +1,9 @@
 """Watchlist, public quote adapters, and Kobo snapshot rendering."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_CEILING
 from functools import lru_cache
 from hashlib import sha256
@@ -13,8 +13,11 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
-from time import monotonic
-from .boboview_sources import Card, Item, MARKETS, PriceRule, Providers, QuoteError, TAIPEI, _positive, text_field
+from typing import Optional
+
+from .boboview_sources import (
+    CHART_INTERVAL, Card, Intraday, Item, MARKETS, PriceRule, Providers, QuoteError, TAIPEI, _positive, text_field,
+)
 from .i18n import EN, LANGUAGES, ZH, localized_asset, market_text, tr
 from .kobo_fullscreen import PETS, SIZE, _button, _font, _monochrome, _sprite_luminance
 from .kobo_ui import ROOT
@@ -230,13 +233,14 @@ def _axis_price(value):
     return format(value.normalize(), ",f")
 
 
-def _market_chart(draw, chart, rule, triggered):
-    left, top, right, bottom = 112, 385, 586, 654
+def _market_chart(draw, chart, rule, triggered, *, rolling=False):
+    left, top, right, bottom = (112, 394, 586, 641) if chart.start else (112, 385, 586, 654)
     points = chart.points
-    first, last = points[0][0], points[-1][0]
+    first = chart.start or points[0][0]
+    last = chart.end or points[-1][0]
     low, high = min(value for _, value in points), max(value for _, value in points)
     if high == low:
-        pad = max(low * Decimal("0.001"), Decimal("0.0001"))
+        pad = low * Decimal("0.001") if chart.start else max(low * Decimal("0.001"), Decimal("0.0001"))
         low, high = max(Decimal(0), low - pad), high + pad
     raw_step = (high - low) / 4
     magnitude = Decimal(10) ** raw_step.adjusted()
@@ -263,29 +267,74 @@ def _market_chart(draw, chart, rule, triggered):
         if index and (marker is None or abs(marker - row) >= 9):
             for col in range(left + 3, right, 6):
                 draw.point((col, row), fill=0)
-    for index in range(4):
-        stamp = first + (last - first) * (index / 3)
-        if index in (0, 3) or span >= 240:
-            draw.text((x(stamp), bottom + 12), stamp.strftime("%H:%M"), font=_font(17), fill=0, anchor="mt")
+    axis_steps = 4 if rolling else 3
+    for index in range(axis_steps + 1):
+        stamp = first + (last - first) * (index / axis_steps)
+        if index in (0, axis_steps) or span >= 240:
+            # Keep session endpoints exact and align intermediate labels to bars.
+            if chart.start and not rolling and index not in (0, axis_steps):
+                stamp = first + round((stamp - first) / CHART_INTERVAL) * CHART_INTERVAL
+            label = stamp.strftime("%H:%M")
+            if rolling and index in (0, axis_steps):
+                label = stamp.strftime("%m/%d %H:%M")
+            col, font = x(stamp), _font(17)
+            if chart.start:
+                draw.line((col, bottom, col, bottom + 4), fill=0)
+            edge = round(draw.textlength(label, font=font) / 2)
+            draw.text((min(col, 596 - edge), bottom + 12), label, font=font, fill=0, anchor="mt")
+    if rolling:
+        midnight = datetime.combine(last.date(), time.min, TAIPEI)
+        col = x(midnight)
+        for row in range(top, bottom, 6):
+            draw.point((col, row), fill=0)
+        label, font = midnight.strftime("%m/%d 00:00"), _font(15)
+        edge = round(draw.textlength(label, font=font) / 2)
+        draw.text((min(col, 596 - edge), bottom + 37), label, font=font, fill=0, anchor="mt")
     if marker is not None:
         for col in range(left + 2, right, 10):
             draw.line((col, marker, min(col + 4, right), marker), fill=0, width=2)
     for previous, current in zip(points, points[1:]):
-        if current[0] - previous[0] <= timedelta(minutes=5):
+        if current[0] - previous[0] <= CHART_INTERVAL:
             draw.line((x(previous[0]), y(previous[1]), x(current[0]), y(current[1])), fill=0, width=3)
     for index, (stamp, price) in enumerate(points):
         if (index == len(points) - 1 or
-                ((index == 0 or stamp - points[index - 1][0] > timedelta(minutes=5)) and
-                 (index + 1 == len(points) or points[index + 1][0] - stamp > timedelta(minutes=5)))):
+                ((index == 0 or stamp - points[index - 1][0] > CHART_INTERVAL) and
+                 (index + 1 == len(points) or points[index + 1][0] - stamp > CHART_INTERVAL))):
             col, row = x(stamp), y(price)
             draw.ellipse((col - 2, row - 2, col + 2, row + 2), fill=0)
-    if marker is not None and triggered and first <= triggered <= last:
+    if marker is not None and triggered and points[0][0] <= triggered <= points[-1][0]:
         col, row = x(triggered), marker
         draw.ellipse((col - 5, row - 5, col + 5, row + 5), outline=0, fill=255, width=2)
 
 
+def _draw_detail_chart(draw, item, chart, notice, triggered, today, language):
+    if item.market == "TW":
+        title = tr(language, "今日走勢") if chart is None or chart.day == today else tr(language, "分時走勢") + f" · {chart.day:%Y/%m/%d}"
+    else:
+        title = tr(language, "分時走勢")
+        if item.market == "US" and chart:
+            title += f" · {chart.day:%Y/%m/%d}"
+        subtitle = "正規盤 · IEX · 美東時間" if item.market == "US" else "近 24 小時 · 台北時間"
+        draw.text((40, 369), tr(language, subtitle), font=_font(17), fill=0, anchor="lm")
+    draw.text((40, 341), title, font=_font(24), fill=0, anchor="lm")
+    if chart and chart.points:
+        _market_chart(draw, chart, item.alert, triggered, rolling=item.market == "KRAKEN")
+        if chart.start:
+            last = chart.points[-1][0]
+            draw.text((592, 703), tr(language, "區間截至") + f" · {last:%m/%d %H:%M}",
+                      font=_font(16), fill=0, anchor="rm")
+        if notice or (chart.live and len(chart.points) < 2):
+            label = "走勢更新中斷" if notice else "盤中資料累積中"
+            draw.text((40, 703), tr(language, label), font=_font(16), fill=0, anchor="lm")
+    else:
+        if not notice:
+            notice = "盤中資料累積中" if chart and chart.live else "分時資料不足"
+        message, font = _fit(draw, market_text(language, notice), 520, 22, 17)
+        draw.text((316, 501), message, font=font, fill=0, anchor="mm")
+
+
 @lru_cache(maxsize=32)
-def detail_pbm(card=None, chart=None, notice="載入分時資料", triggered=None, *, today=None, language=ZH):
+def detail_pbm(card=None, chart=None, notice="", triggered=None, *, today=None, language=ZH):
     from PIL import Image, ImageDraw
 
     image = Image.new("L", SIZE, 255)
@@ -294,7 +343,7 @@ def detail_pbm(card=None, chart=None, notice="載入分時資料", triggered=Non
     _, pet = _art()
     image.paste(_sprite_luminance(pet, PETS[1]), (25, 802), pet.getchannel("A"))
     if card is None:
-        draw.text((316, 401), tr(language, notice), font=_font(22), fill=0, anchor="mm")
+        draw.text((316, 401), tr(language, notice or "載入中"), font=_font(22), fill=0, anchor="mm")
         if notice == "無法取得詳情":
             draw.text((592, 816), tr(language, "更新中斷"), font=_font(16), fill=0, anchor="rm")
         return _market_pbm(image)
@@ -317,15 +366,13 @@ def detail_pbm(card=None, chart=None, notice="載入分時資料", triggered=Non
     change_end = 40 + round(draw.textlength(change, font=font)) + 10
     draw.text((change_end, 266), tr(language, "近 24 小時" if item.market == "KRAKEN" else "較昨收"),
               font=_font(17), fill=0, anchor="lm")
-    draw.text((587, 266), _status_text(card, today, language), font=_font(19), fill=0, anchor="rm")
+    status = _status_text(card, today, language)
+    if item.market != "TW" and card.time:
+        status = tr(language, "報價") + " · " + status
+    status, font = _fit(draw, status, 284, 19, 16)
+    draw.text((587, 266), status, font=font, fill=0, anchor="rm")
     draw.line((40, 304, 592, 304), fill=0)
-    title = tr(language, "今日走勢") if chart is None or chart.day == today else tr(language, "分時走勢") + f" · {chart.day:%Y/%m/%d}"
-    draw.text((40, 341), title, font=_font(24), fill=0, anchor="lm")
-    if chart:
-        _market_chart(draw, chart, item.alert, triggered)
-    else:
-        message, font = _fit(draw, market_text(language, notice), 520, 22, 17)
-        draw.text((316, 501), message, font=font, fill=0, anchor="mm")
+    _draw_detail_chart(draw, item, chart, notice, triggered, today, language)
     draw.line((40, 718, 592, 718), fill=0)
     draw.text((40, 751), tr(language, "到價條件"), font=_font(21), fill=0, anchor="lm")
     condition = "—"
@@ -339,7 +386,8 @@ def detail_pbm(card=None, chart=None, notice="載入分時資料", triggered=Non
         date_format = "%H:%M" if local.date() == today else "%m/%d %H:%M"
         draw.text((40, 787), tr(language, "首次到價") + " · " + local.strftime(date_format),
                   font=_font(18), fill=0, anchor="lm")
-    draw.text((592, 816), tr(language, "台灣時間"), font=_font(16), fill=0, anchor="rm")
+    footer = "台灣時間" if item.market == "TW" else "報價與到價 · 台北時間"
+    draw.text((592, 816), tr(language, footer), font=_font(16), fill=0, anchor="rm")
     return _market_pbm(image)
 
 
@@ -363,7 +411,7 @@ def build_market_frames(directory, *, languages=LANGUAGES):
         for name, frame in zip(MARKET_FRAME_ASSETS, frames):
             file = localized_asset(name) if language == EN else name
             (directory / file).write_bytes(frame)
-        for name, notice in zip(DETAIL_ASSETS, ("載入標的資料", "無法取得詳情")):
+        for name, notice in zip(DETAIL_ASSETS, ("載入中", "無法取得詳情")):
             file = localized_asset(name) if language == EN else name
             (directory / file).write_bytes(detail_pbm(language=language, notice=notice))
     if ZH in languages:
@@ -474,8 +522,16 @@ class WatchlistFile:
         return items
 
 
+@dataclass
+class CachedChart:
+    chart: Optional[Intraday] = None
+    future: Optional[Future] = None
+    next_fetch: Optional[datetime] = None
+    notice: str = ""
+
+
 class Watchlist:
-    def __init__(self, path, providers):
+    def __init__(self, path, providers, *, clock=None):
         self.file = WatchlistFile(path)
         self.providers = providers
         self.lock = Lock()
@@ -488,6 +544,7 @@ class Watchlist:
         self.chart_lock = Lock()
         self.chart_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="boboView intraday")
         self.charts = {}
+        self.clock = clock or (lambda: datetime.now(TAIPEI))
         self.items = self.file.load()
         self._publish()
 
@@ -535,40 +592,47 @@ class Watchlist:
         with self.lock:
             return (*self.frames[language], len(self.items), self.layout_revision)
 
-    def _intraday(self, item, selected):
+    def _intraday(self, item, now):
         key = item_key(item)
-        if item.market != "TW":
-            return None, "目前只提供台股分時", False
         with self.chart_lock:
-            for old in self.charts.keys() - selected:
-                _, future = self.charts.pop(old)
-                future.cancel()
             if self.stopping.is_set():
                 return None, "無法取得詳情", False
-            now = monotonic()
-            expires, future = self.charts.get(key, (0, None))
-            if future is None or (future.done() and now >= expires):
-                future = self.chart_pool.submit(self.providers.intraday, item)
-                self.charts[key] = (now + 55, future)
-        if not future.done():
-            return None, "載入分時資料", True
-        try:
-            return future.result(), "", False
-        except QuoteError as error:
-            return None, str(error), False
+            cached = self.charts.setdefault(key, CachedChart())
+            if cached.future is not None and cached.future.done():
+                try:
+                    chart = cached.future.result()
+                    previous = cached.chart
+                    if previous and previous.points and previous.start == chart.start and not chart.points:
+                        raise QuoteError("分時資料不足")
+                except QuoteError as error:
+                    cached.notice = str(error)
+                    cached.next_fetch = now + timedelta(seconds=60 if error.code == 429 else 30)
+                else:
+                    cached.chart = chart
+                    cached.notice = ""
+                    if chart.refresh_at is not None:
+                        cached.next_fetch = chart.refresh_at
+                cached.future = None
+            if cached.future is None and (cached.next_fetch is None or now >= cached.next_fetch):
+                cached.future = self.chart_pool.submit(self.providers.intraday, item, now)
+                cached.next_fetch = now + timedelta(seconds=55)
+            notice = cached.notice
+            if cached.chart is None and not notice and cached.future is not None:
+                notice = "載入中"
+            return cached.chart, notice, cached.future is not None
 
     def detail(self, slot, revision, language=ZH):
+        now = self.clock()
         with self.lock:
             if revision != self.layout_revision or not 0 <= slot < len(self.items):
                 return None
             item = self.items[slot]
             card = self.quotes.get(item, Card(item, "等候報價"))
             observed = self.observations.get(item)
-            selected = {item_key(value) for value in self.items}
             # Submission is nonblocking and the provider runs on the chart executor.
-            chart, notice, pending = self._intraday(item, selected)
+            chart, notice, pending = self._intraday(item, now)
         body = detail_pbm(card, chart, notice, observed.triggered if observed else None,
-                          today=datetime.now(TAIPEI).date(), language=language)
+                          today=now.astimezone(TAIPEI).date(), language=language)
         return '"' + sha256(body).hexdigest() + '"', body, pending
 
     def _apply_items(self, items):
@@ -580,6 +644,11 @@ class Watchlist:
             self.quotes = {item: replace(known[item_key(item)], item=item)
                            for item in items if item_key(item) in known}
             self.observations = {item: self.observations[item] for item in items if item in self.observations}
+            with self.chart_lock:
+                for removed in self.charts.keys() - set(map(item_key, items)):
+                    cached = self.charts.pop(removed)
+                    if cached.future is not None:
+                        cached.future.cancel()
             self._publish()
         self.providers.configure(items)
         for wake in self.wake.values():
