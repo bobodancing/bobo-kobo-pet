@@ -92,7 +92,7 @@ static int refresh_region(const struct screen *screen,int full,unsigned x,unsign
         ++note_refreshes;
     else if (y==0 && b==HEIGHT) regions|=FULL;
     else if (y==ROOM_DIGITS_Y) {
-        CHECK(x==224 && r==488 && b==ROOM_DIGITS_Y+80); regions|=DIGITS;
+        CHECK(x==112 && r==520 && b==ROOM_DIGITS_Y+80); regions|=DIGITS;
     } else if (y==ROOM_PROGRESS_Y) {
         CHECK(x==120 && r==512 && b==ROOM_PROGRESS_Y+32); regions|=PROGRESS;
     } else if (y==ROOM_SCENE_Y && b==ROOM_SCENE_BOTTOM) regions|=SCENE;
@@ -404,23 +404,37 @@ static void check_room(const char *scene,int strip,int minutes,int progress,int 
     }
     fill_tile(expected,24,24,584,72,0);
     copy_tile(expected,room_tiles,32,26,320,400,144,51);
+    copy_tile(expected,room_tiles,176,31,0,0,280,40);
+    fill_tile(expected,40,92,552,2,0xff);
     if (strip==0)
         copy_tile(expected,room_tiles,464,26,464,400,120,51);
-    copy_tile(expected,room_tiles,176,104,0,strip*40,280,40);
+    int done=strip==3 || strip==6 || strip==7 || strip==10;
+    if (!done && strip)
+        copy_tile(expected,room_tiles,176,104,0,strip*40,280,40);
     static const int actions[]={0,1,2,3,1,2,5,4,1,2,6};
     CHECK(strip>=0 && strip<(int)(sizeof actions/sizeof *actions));
     copy_tile(expected,room_tiles,144,714,288,actions[strip]*56,344,56);
-    fill_tile(expected,224,162,264,80,0);
+    fill_tile(expected,112,162,408,80,0);
+    if (done) {
+        fill_tile(expected,120,162,392,80,0xff);
+        fill_tile(expected,112,166,408,72,0xff);
+        copy_tile(expected,room_tiles,176,182,0,strip*40,280,40);
+    } else {
     if (minutes>=10)
         copy_tile(expected,room_tiles,232,162,minutes/10*56,760,56,80);
     copy_tile(expected,room_tiles,minutes>=10?288:264,162,minutes%10*56,760,56,80);
     copy_tile(expected,room_tiles,minutes>=10?352:328,190,336,456,104,52);
+    }
     copy_tile(expected,room_tiles,strip==0?312:232,244,0,448+28*round,160,26);
     if (strip==0)
         copy_tile(expected,room_tiles,152,244,0,560+28*preset,160,26);
     fill_tile(expected,120,270,392,32,0);
-    if (strip!=0) for (int index=0;index<5;++index)
-        fill_tile(expected,184+index*56,index<progress?280:282,40,index<progress?6:2,0xff);
+    if (strip!=0) for (int index=0;index<5;++index) {
+        if (done)
+            fill_tile(expected,120+index*80,270,72,26,0xff);
+        else
+            fill_tile(expected,184+index*56,index<progress?280:282,40,index<progress?6:2,0xff);
+    }
     if (choosing) {
         static const enum preset order[]={SHORT,CLASSIC,LONG};
         for (int i=0; i<3; ++i)
@@ -531,7 +545,7 @@ static const struct action_event live[] = {
     ROOM_MOTION_VIEW(1903650,3,0,5,1,"room-bobo-finish",9,SCENE),
     ROOM_MOTION_VIEW(1903900,3,0,5,1,"room-bobo-finish",9,0),
     TAP(1904000,250,741),
-    ROOM_MOTION_VIEW(1904010,4,5,5,1,"room-bobo-break",0,STATUS|ACTIONS|DIGITS),
+    ROOM_MOTION_VIEW(1904010,4,5,5,1,"room-bobo-break",0,STATUS|ACTIONS|DIGITS|PROGRESS),
     ROOM_MOTION_VIEW(1904270,4,5,5,1,"room-bobo-break",1,SCENE),
     ROOM_MOTION_VIEW(1904530,4,5,5,1,"room-bobo-break",2,SCENE),
     ROOM_MOTION_VIEW(1904790,4,5,5,1,"room-bobo-break",3,SCENE),
@@ -544,7 +558,7 @@ static const struct action_event live[] = {
     TAP(1906450,92,50),TAP(1906640,61,50),
     ROOM_MOTION_VIEW(1906700,4,5,5,1,"room-bobo-break",9,FULL),
     ROOM_MOTION_VIEW(2203900,4,1,5,0,"room-bobo-break",9,DIGITS|WAIT),
-    ROOM_MOTION_VIEW(2204200,6,0,5,0,"room-bobo-break",9,DIGITS|STATUS|ACTIONS),
+    ROOM_MOTION_VIEW(2204200,6,0,5,0,"room-bobo-wake",0,-1),
     TAP(2205000,250,741),
     RHYTHM_VIEW(2205100,1,25,0,1,CLASSIC,0,"room-bobo-focus",0,SCENE|STATUS|ACTIONS|DIGITS|PROGRESS|CONTEXT),
     RHYTHM_VIEW(2205510,1,25,0,1,CLASSIC,0,"room-bobo-focus",2,SCENE),
@@ -555,7 +569,7 @@ static const struct action_event live[] = {
     TAP(2206900,250,741),
     RHYTHM_VIEW(3706940,3,0,5,1,CLASSIC,0,"room-bobo-finish",0,-1),
     TAP(3707000,250,741),
-    RHYTHM_VIEW(3707050,4,5,5,1,CLASSIC,0,"room-bobo-break",0,SCENE|STATUS|ACTIONS|DIGITS),
+    RHYTHM_VIEW(3707050,4,5,5,1,CLASSIC,0,"room-bobo-break",0,SCENE|STATUS|ACTIONS|DIGITS|PROGRESS),
     TAP(3707100,92,50),TAP(3707250,61,50),
     RHYTHM_VIEW(3707300,4,5,5,1,CLASSIC,0,"room-bobo-break",9,FULL),
     TAP(3707390,92,50),TAP(3707500,550,50)
@@ -602,24 +616,37 @@ static const struct action_event rhythm_events[] = {
     RHYTHM_VIEW(1950,0,15,0,0,SHORT,0,"room-bobo-ready",-1,MENU|DIGITS|CONTEXT),
     TAP(2100,250,741),RHYTHM_VIEW(182120,1,12,1,0,SHORT,0,"room-bobo-study",-1,-1),
     RHYTHM_VIEW(902120,3,0,5,0,SHORT,0,"room-bobo-finish",0,-1),
-    TAP(902200,250,741),RHYTHM_VIEW(902220,4,3,5,0,SHORT,0,"room-bobo-break",0,-1),
-    RHYTHM_VIEW(1082220,6,0,5,0,SHORT,0,"room-bobo-break",9,-1),
-    TAP(1082300,250,741),
-    RHYTHM_VIEW(1082320,1,15,0,1,SHORT,0,"room-bobo-focus",0,-1),
-    TAP(1982400,250,741),TAP(2162500,250,741),
-    RHYTHM_VIEW(2162520,1,15,0,2,SHORT,0,"room-bobo-focus",0,-1),
-    TAP(3062600,250,741),TAP(3242700,250,741),
-    RHYTHM_VIEW(3242720,1,15,0,3,SHORT,0,"room-bobo-focus",0,-1),
-    RHYTHM_VIEW(4142720,7,0,5,3,SHORT,0,"room-bobo-finish",0,-1),
-    TAP(4142800,250,741),RHYTHM_VIEW(4142820,8,15,5,3,SHORT,0,"room-bobo-break",0,-1),
-    RHYTHM_VIEW(5042820,10,0,5,3,SHORT,0,"room-bobo-break",9,-1),
-    TAP(5042900,250,741),RHYTHM_VIEW(5042920,1,15,0,0,SHORT,0,"room-bobo-focus",0,-1),
-    TAP(5043000,440,741),
-    RHYTHM_VIEW(5043040,0,15,0,0,SHORT,0,"room-bobo-ready",-1,SCENE|STATUS|ACTIONS|ROOM_NAV|CONTEXT|PROGRESS),
-    TAP(5043100,520,50),RHYTHM_VIEW(5043140,0,15,0,0,SHORT,1,"room-bobo-ready",-1,MENU),
-    TAP(5043200,92,50),TAP(5043300,61,50),
-    RHYTHM_VIEW(5043350,0,15,0,0,SHORT,0,"room-bobo-ready",-1,FULL),
-    TAP(5043400,92,50),TAP(5043500,550,50)
+    RHYTHM_VIEW(905000,3,0,5,0,SHORT,0,"room-bobo-finish",9,-1),
+    RHYTHM_VIEW(927160,3,0,5,0,SHORT,0,"room-bobo-finish",10,SCENE),
+    RHYTHM_VIEW(927420,3,0,5,0,SHORT,0,"room-bobo-finish",11,SCENE),
+    RHYTHM_VIEW(927680,3,0,5,0,SHORT,0,"room-bobo-finish",9,SCENE),
+    TAP(932200,250,741),RHYTHM_VIEW(932220,4,3,5,0,SHORT,0,"room-bobo-break",0,-1),
+    RHYTHM_VIEW(1112220,6,0,5,0,SHORT,0,"room-bobo-wake",0,-1),
+    TAP(1112300,250,741),
+    RHYTHM_VIEW(1112320,1,15,0,1,SHORT,0,"room-bobo-focus",0,-1),
+    TAP(2012400,250,741),TAP(2192500,250,741),
+    RHYTHM_VIEW(2192520,1,15,0,2,SHORT,0,"room-bobo-focus",0,-1),
+    TAP(3092600,250,741),TAP(3272700,250,741),
+    RHYTHM_VIEW(3272720,1,15,0,3,SHORT,0,"room-bobo-focus",0,-1),
+    RHYTHM_VIEW(4172720,7,0,5,3,SHORT,0,"room-bobo-finish",0,-1),
+    TAP(4172800,250,741),RHYTHM_VIEW(4172820,8,15,5,3,SHORT,0,"room-bobo-break",0,-1),
+    RHYTHM_VIEW(5072820,10,0,5,3,SHORT,0,"room-bobo-wake",0,-1),
+    RHYTHM_VIEW(5075180,10,0,5,3,SHORT,0,"room-bobo-wake",9,-1),
+    RHYTHM_VIEW(5097860,10,0,5,3,SHORT,0,"room-bobo-wake",10,SCENE),
+    RHYTHM_VIEW(5098120,10,0,5,3,SHORT,0,"room-bobo-wake",11,SCENE),
+    RHYTHM_VIEW(5098380,10,0,5,3,SHORT,0,"room-bobo-wake",9,SCENE),
+    RHYTHM_VIEW(5123000,10,0,5,3,SHORT,0,"room-bobo-wake",9,0),
+    TAP(5123900,250,741),RHYTHM_VIEW(5123920,1,15,0,0,SHORT,0,"room-bobo-focus",0,-1),
+    TAP(5124000,440,741),
+    RHYTHM_VIEW(5124040,0,15,0,0,SHORT,0,"room-bobo-ready",-1,SCENE|STATUS|ACTIONS|ROOM_NAV|CONTEXT|PROGRESS),
+    TAP(5124100,520,50),RHYTHM_VIEW(5124140,0,15,0,0,SHORT,1,"room-bobo-ready",-1,MENU),
+    TAP(5124200,92,50),TAP(5124300,61,50),
+    RHYTHM_VIEW(5124350,0,15,0,0,SHORT,0,"room-bobo-ready",-1,FULL),
+    TAP(5124400,250,741),TAP(5124500,92,50),
+    TAP(6050000,61,50),
+    RHYTHM_VIEW(6050050,3,0,5,0,SHORT,0,"room-bobo-finish",9,-1),
+    RHYTHM_VIEW(6076050,3,0,5,0,SHORT,0,"room-bobo-finish",9,0),
+    TAP(6076100,92,50),TAP(6076200,550,50)
 };
 #define MARKET_VIEW(t,asset,edited,offline,cards,footer) {t,-1,0,MARKET,0,0,edited,footer,cards,offline,-1,asset,NULL}
 #define MARKET_WALK_VIEW(t,img,edited,cards,xx,frame,direction,refreshes) \

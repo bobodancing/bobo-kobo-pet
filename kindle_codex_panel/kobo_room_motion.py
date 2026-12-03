@@ -4,7 +4,8 @@ from .kobo_bobo_motion import _deform, _original
 from .kobo_fullscreen import PETS, _monochrome, _room_scene, _sprite_luminance
 
 
-ROOM_MOTION_ASSETS = ("room-bobo-finish.pbm", "room-bobo-break.pbm", "room-bobo-focus.pbm")
+ROOM_MOTION_ASSETS = ("room-bobo-finish.pbm", "room-bobo-break.pbm", "room-bobo-focus.pbm",
+                      "room-bobo-wake.pbm")
 # Byte-aligned crop shared with the native focus-room painter.
 MOTION_BOX = (88, 400, 624, 648)
 FRAME_WIDTH = MOTION_BOX[2] - MOTION_BOX[0]
@@ -47,11 +48,14 @@ def room_motion_frames():
     seated = scene("idle", 117, seat=4)
     finish = (
         *(scene("work", x, dip=dip) for x, dip in (
-            (106, 0), (106, 3), (103, 4), (95, 4), (86, 3), (77, 2), (74, 0),
+            (106, 0), (105, 3), (103, 4), (95, 4), (86, 3), (77, 2),
         )),
-        scene("idle", 90, dip=2, ear=1, seat=4),
-        scene("idle", 105, ear=3, seat=4),
+        scene("idle", 92, dip=4, seat=5),
+        scene("idle", 106, dip=-3, ear=4, seat=4),
+        scene("idle", 117, ear=-4, seat=4),
         seated,
+        scene("idle", 117, ear=5, seat=4),
+        scene("idle", 117, ear=-2, seat=4),
     )
     rest = (
         seated,
@@ -83,13 +87,27 @@ def room_motion_frames():
         scene("work", 106, dip=5, pressed=True),
         scene("work", 106, dip=2),
     )
-    for clip in (finish, rest, focus):
+    wake = (
+        rest[9],
+        scene("sleep", 194, flip=True, seat=-2),
+        scene("sleep", 194, flip=True, dip=-5),
+        scene("idle", 194, flip=True, seat=9, dip=9),
+        scene("idle", 194, flip=True, seat=5, ear=3, front=-4),
+        scene("walk", 190, flip=True, front=-6, back=-3, tail=3),
+        scene("idle", 185, flip=True, lean=3, ear=4),
+        scene("idle", 177, seat=5, dip=3),
+        scene("idle", 175, seat=3, ear=3),
+        scene("idle", 175, seat=4),
+        scene("idle", 175, seat=4, ear=5),
+        scene("idle", 175, seat=4, dip=4),
+    )
+    for clip in (finish, rest, focus, wake):
         for prev, frame in zip(clip, clip[1:]):
             box = ImageChops.logical_xor(prev, frame).getbbox()
             if not box or not (MOTION_BOX[0] <= box[0] < box[2] <= MOTION_BOX[2] and
                                MOTION_BOX[1] <= box[1] < box[3] <= MOTION_BOX[3]):
                 raise ValueError(f"Invalid focus-room frame bounds: {box}")
-    return finish, rest, focus
+    return finish, rest, focus, wake
 
 
 def build_room_motion_atlases(destination):

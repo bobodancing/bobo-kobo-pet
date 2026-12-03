@@ -304,16 +304,24 @@ def _room_ui(language=ZH):
     draw = ImageDraw.Draw(image)
     # Tile coordinates match the native painter in fullscreen.c.
     for index, title in enumerate((
-        "專注房間", "專注中", "專注暫停", "專注結束", "休息中", "休息暫停",
-        "休息結束", "專注結束", "長休息中", "長休息暫停", "長休息結束",
+        "專注房間", "專注中", "專注暫停", "專注完成", "休息中", "休息暫停",
+        "休息結束", "專注完成", "長休息中", "長休息暫停", "長休結束",
     )):
-        draw.text((140, index * 40 + 20), tr(language, title), fill=0, font=_font(27), anchor="mm")
-    for index, label in enumerate(("開始專注", "暫停", "繼續", "開始休息", "開始長休息", "開始下一輪", "開始下一組")):
+        done = index in (3, 6, 7, 10)
+        label = tr(language, title)
+        font = _font(29 if done else 27)
+        if done:
+            draw.rectangle((0, index * 40, 279, index * 40 + 39), fill=0)
+            if draw.textlength(label, font=font) > 264:
+                font = _font(26)
+        draw.text((140, index * 40 + 20), label, fill=255 if done else 0, font=font, anchor="mm")
+    for index, label in enumerate(("開始專注", "暫停", "繼續", "開始休息", "開始長休", "開始下一輪", "開始下一組")):
         y = index * 56
         can_end = index in (1, 2)
-        x0, x1 = (288, 471) if can_end else (336, 583)
-        draw.rounded_rectangle((x0, y + 2, x1, y + 52), radius=3, fill=0)
-        draw.text(((x0 + x1 + 1) // 2, y + 27), tr(language, label), fill=255,
+        prompt = index >= 3
+        x0, x1 = (288, 471) if can_end else (302, 617) if prompt else (336, 583)
+        draw.rounded_rectangle((x0, y + 2, x1, y + 52), radius=3, fill=255 if prompt else 0, outline=0)
+        draw.text(((x0 + x1 + 1) // 2, y + 27), tr(language, label), fill=0 if prompt else 255,
                   font=_font(23), anchor="mm")
         if can_end:
             draw.text((560, y + 27), tr(language, "結束本輪"), fill=0, font=_font(20), anchor="mm")

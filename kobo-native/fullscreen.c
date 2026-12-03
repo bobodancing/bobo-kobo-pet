@@ -44,7 +44,7 @@ enum { ROOM_ATLAS_ACTION_X = 288, ROOM_ATLAS_NAV_X = 320, ROOM_ATLAS_NAV_Y = 400
 /* Match the byte-aligned scene crop in kobo_room_motion.py. */
 enum { ROOM_MOTION_X = 88, ROOM_MOTION_Y = 400, ROOM_MOTION_WIDTH = 536,
        ROOM_MOTION_HEIGHT = 248, ROOM_MOTION_FRAMES = 10, ROOM_MOTION_MS = 260,
-       FOCUS_OPEN_FRAMES = 12, ROOM_ATLAS_MAX_FRAMES = 14,
+       FOCUS_OPEN_FRAMES = 12, ROOM_ATLAS_MAX_FRAMES = 14, ROOM_REMINDER_MS = 25000,
        ROOM_MOTION_ROW = ROOM_MOTION_WIDTH / 8,
        ROOM_MOTION_FRAME_BYTES = ROOM_MOTION_ROW * ROOM_MOTION_HEIGHT,
        ROOM_MOTION_BYTES = ROOM_MOTION_FRAME_BYTES * ROOM_ATLAS_MAX_FRAMES };
@@ -108,6 +108,7 @@ struct pomodoro {
     int64_t deadline, paused_ms;
     enum preset preset;
     int round, choosing;
+    int64_t reminder;
 };
 
 struct toolbar_view {
@@ -122,7 +123,7 @@ struct toolbar_view {
 
 enum room_scene { ROOM_READY, ROOM_APPROACH, ROOM_OPENING, ROOM_STUDY,
                   ROOM_CLOSING, ROOM_CLOSED, ROOM_STRETCH, ROOM_REST,
-                  ROOM_BOBO_FINISH, ROOM_BOBO_BREAK, ROOM_BOBO_FOCUS };
+                  ROOM_BOBO_FINISH, ROOM_BOBO_BREAK, ROOM_BOBO_FOCUS, ROOM_BOBO_WAKE };
 
 struct room_motion {
     enum room_scene scene;
@@ -163,6 +164,7 @@ static void timer_tick(struct pomodoro *timer, int64_t now)
 {
     if (timer->deadline && now >= timer->deadline) {
         timer->stage = timer->stage == FOCUS ? FOCUS_DONE : BREAK_DONE;
+        timer->reminder = timer->deadline + ROOM_REMINDER_MS;
         timer->deadline = 0;
     }
 }
@@ -170,12 +172,14 @@ static void timer_tick(struct pomodoro *timer, int64_t now)
 static void timer_action(struct pomodoro *timer, enum control control, int64_t now)
 {
     if (control == START_FOCUS && (timer->stage == TIMER_OFF || timer->stage == BREAK_DONE)) {
+        timer->reminder = 0;
         if (timer->stage == BREAK_DONE)
             timer->round = (timer->round + 1) % CYCLE_ROUNDS;
         timer->stage = FOCUS;
         timer->deadline = now + presets[timer->preset].focus * MINUTE;
         timer->choosing = 0;
     } else if (control == START_BREAK && timer->stage == FOCUS_DONE) {
+        timer->reminder = 0;
         int minutes = timer->round == CYCLE_ROUNDS - 1 ? LONG_BREAK_MINUTES : presets[timer->preset].rest;
         timer->stage = BREAK;
         timer->deadline = now + minutes * MINUTE;
@@ -291,6 +295,11 @@ static int room_has_motion_frames(enum room_scene scene)
     return scene >= ROOM_BOBO_FINISH;
 }
 
+static int room_done(enum timer_stage stage)
+{
+    return stage == FOCUS_DONE || stage == BREAK_DONE;
+}
+
 static struct room_motion steady_room_motion(int pet, enum timer_stage stage)
 {
     static const enum room_scene scenes[] = {ROOM_READY, ROOM_STUDY, ROOM_REST,
@@ -299,7 +308,9 @@ static struct room_motion steady_room_motion(int pet, enum timer_stage stage)
         return (struct room_motion){.scene = ROOM_BOBO_FOCUS, .frame = FOCUS_OPEN_FRAMES - 1};
     if (pet && stage == FOCUS_DONE)
         return (struct room_motion){.scene = ROOM_BOBO_FINISH, .frame = ROOM_MOTION_FRAMES - 1};
-    if (pet && (stage == BREAK || stage == BREAK_DONE))
+    if (pet && stage == BREAK_DONE)
+        return (struct room_motion){.scene = ROOM_BOBO_WAKE, .frame = ROOM_MOTION_FRAMES - 1};
+    if (pet && stage == BREAK)
         return (struct room_motion){.scene = ROOM_BOBO_BREAK, .frame = ROOM_MOTION_FRAMES - 1};
     return (struct room_motion){.scene = scenes[stage]};
 }
@@ -314,6 +325,7 @@ static struct room_motion next_room_motion(int pet, struct room_motion room, str
         case FOCUS: return (struct room_motion){.scene = pet ? ROOM_BOBO_FOCUS : ROOM_APPROACH};
         case FOCUS_DONE: return (struct room_motion){.scene = pet ? ROOM_BOBO_FINISH : ROOM_CLOSING};
         case BREAK: return (struct room_motion){.scene = pet ? ROOM_BOBO_BREAK : ROOM_STRETCH};
+        case BREAK_DONE: return (struct room_motion){.scene = pet ? ROOM_BOBO_WAKE : ROOM_REST};
         default: return steady_room_motion(pet, view.stage);
         }
     }
@@ -326,6 +338,9 @@ static struct room_motion next_room_motion(int pet, struct room_motion room, str
         if (room.scene == ROOM_BOBO_FOCUS && frame == ROOM_ATLAS_MAX_FRAMES)
             frame = FOCUS_OPEN_FRAMES - 1;
         if (room.scene == ROOM_BOBO_BREAK && frame == ROOM_MOTION_FRAMES + 2)
+            frame = ROOM_MOTION_FRAMES - 1;
+        if ((room.scene == ROOM_BOBO_FINISH || room.scene == ROOM_BOBO_WAKE) &&
+            frame == ROOM_MOTION_FRAMES + 2)
             frame = ROOM_MOTION_FRAMES - 1;
         return (struct room_motion){.scene = room.scene, .frame = frame};
     }
@@ -352,7 +367,8 @@ static int room_scene_duration(struct room_motion room, struct toolbar_view view
         if (view.stage != BREAK)
             return 0;
         return room.frame == ROOM_MOTION_FRAMES - 1 ? 5000 + now % 3001 : ROOM_MOTION_MS;
-    case ROOM_BOBO_FINISH: return room.frame < ROOM_MOTION_FRAMES - 1 ? ROOM_MOTION_MS : 0;
+    case ROOM_BOBO_FINISH: case ROOM_BOBO_WAKE:
+        return room.frame == ROOM_MOTION_FRAMES - 1 ? 0 : ROOM_MOTION_MS;
     default: return 0;
     }
 }
@@ -509,6 +525,7 @@ static int has_english_asset(const char *name)
     if (strcmp(name, "room-ui") == 0 || strncmp(name, "room-bobo-", 10) == 0 ||
         strncmp(name, "boboview-", 9) == 0)
         return strcmp(name, "room-bobo-finish") != 0 && strcmp(name, "room-bobo-break") != 0 &&
+               strcmp(name, "room-bobo-wake") != 0 &&
                strcmp(name, "boboview-walk") != 0;
     for (size_t i = 0; i < sizeof desk_text / sizeof *desk_text; ++i)
         if (strcmp(name, desk_text[i]) == 0)
@@ -695,9 +712,9 @@ static int paint_room_motion(const struct screen *screen, const char *directory,
 {
     if (motion_atlas->scene != motion.scene) {
         const char *name = motion.scene == ROOM_BOBO_FINISH ? "room-bobo-finish" :
+                           motion.scene == ROOM_BOBO_WAKE ? "room-bobo-wake" :
                            motion.scene == ROOM_BOBO_BREAK ? "room-bobo-break" : "room-bobo-focus";
-        int frames = motion.scene == ROOM_BOBO_FINISH ? ROOM_MOTION_FRAMES :
-                     motion.scene == ROOM_BOBO_BREAK ? ROOM_MOTION_FRAMES + 2 : ROOM_ATLAS_MAX_FRAMES;
+        int frames = motion.scene == ROOM_BOBO_FOCUS ? ROOM_ATLAS_MAX_FRAMES : ROOM_MOTION_FRAMES + 2;
         if (read_room_motion(directory, name, frames, motion_atlas->bits) < 0)
             return -1;
         motion_atlas->scene = motion.scene;
@@ -751,14 +768,20 @@ static int paint_room(const struct screen *screen, const char *directory, const 
     if (initial || ready != old_ready) {
         fill_tile(layer, 24, ROOM_NAV_TOP, 584, ROOM_NAV_BOTTOM - ROOM_NAV_TOP, 0);
         copy_tile(layer, atlas, 32, NAV_Y, ROOM_ATLAS_NAV_X, ROOM_ATLAS_NAV_Y, 144, NAV_HEIGHT);
+        copy_tile(layer, atlas, 176, 31, 0, 0, 280, ROOM_STATUS_HEIGHT);
+        fill_tile(layer, 40, 92, 552, 2, 0xff);
         if (ready)
             copy_tile(layer, atlas, ROOM_PRESET_X, NAV_Y, ROOM_ATLAS_NAV_X + 144, ROOM_ATLAS_NAV_Y, 120, NAV_HEIGHT);
         if (update_room_region(screen, layer, initial, 24, ROOM_NAV_TOP, 608, ROOM_NAV_BOTTOM) < 0)
             return -1;
     }
     int strip = room_strip(view);
+    int done = room_done(view.stage), old_done = room_done(old.stage);
     if (initial || strip != room_strip(old)) {
-        copy_tile(layer, atlas, 176, ROOM_STATUS_Y, 0, strip * ROOM_STATUS_HEIGHT, 280, ROOM_STATUS_HEIGHT);
+        if (done || ready)
+            fill_tile(layer, 176, ROOM_STATUS_Y, 280, ROOM_STATUS_HEIGHT, 0);
+        else
+            copy_tile(layer, atlas, 176, ROOM_STATUS_Y, 0, strip * ROOM_STATUS_HEIGHT, 280, ROOM_STATUS_HEIGHT);
         if (update_room_region(screen, layer, initial, 176, ROOM_STATUS_Y, 456, ROOM_STATUS_Y + ROOM_STATUS_HEIGHT) < 0)
             return -1;
     }
@@ -771,15 +794,21 @@ static int paint_room(const struct screen *screen, const char *directory, const 
             return -1;
     }
     int minutes = room_minutes(view);
-    if (initial || minutes != room_minutes(old)) {
-        fill_tile(layer, 224, ROOM_DIGITS_Y, 264, 80, 0);
-        if (minutes >= 10)
-            copy_tile(layer, atlas, 232, ROOM_DIGITS_Y, (minutes / 10) * 56, ROOM_ATLAS_DIGITS_Y, 56, 80);
-        copy_tile(layer, atlas, minutes >= 10 ? 288 : 264, ROOM_DIGITS_Y,
-                  (minutes % 10) * 56, ROOM_ATLAS_DIGITS_Y, 56, 80);
-        copy_tile(layer, atlas, minutes >= 10 ? 352 : 328, ROOM_DIGITS_Y + 28,
-                  ROOM_ATLAS_UNIT_X, ROOM_ATLAS_WAIT_Y, 104, 52);
-        if (update_room_region(screen, layer, initial, 224, ROOM_DIGITS_Y, 488, ROOM_DIGITS_Y + 80) < 0)
+    if (initial || minutes != room_minutes(old) || (strip != room_strip(old) && (done || old_done))) {
+        fill_tile(layer, 112, ROOM_DIGITS_Y, 408, 80, 0);
+        if (done) {
+            fill_tile(layer, 120, ROOM_DIGITS_Y, 392, 80, 0xff);
+            fill_tile(layer, 112, ROOM_DIGITS_Y + 4, 408, 72, 0xff);
+            copy_tile(layer, atlas, 176, ROOM_DIGITS_Y + 20, 0, strip * ROOM_STATUS_HEIGHT, 280, ROOM_STATUS_HEIGHT);
+        } else {
+            if (minutes >= 10)
+                copy_tile(layer, atlas, 232, ROOM_DIGITS_Y, (minutes / 10) * 56, ROOM_ATLAS_DIGITS_Y, 56, 80);
+            copy_tile(layer, atlas, minutes >= 10 ? 288 : 264, ROOM_DIGITS_Y,
+                      (minutes % 10) * 56, ROOM_ATLAS_DIGITS_Y, 56, 80);
+            copy_tile(layer, atlas, minutes >= 10 ? 352 : 328, ROOM_DIGITS_Y + 28,
+                      ROOM_ATLAS_UNIT_X, ROOM_ATLAS_WAIT_Y, 104, 52);
+        }
+        if (update_room_region(screen, layer, initial, 112, ROOM_DIGITS_Y, 520, ROOM_DIGITS_Y + 80) < 0)
             return -1;
     }
     if (initial || ready != old_ready || view.round != old.round || view.preset != old.preset) {
@@ -794,12 +823,15 @@ static int paint_room(const struct screen *screen, const char *directory, const 
             return -1;
     }
     int progress = room_progress(view);
-    if (initial || ready != old_ready || progress != room_progress(old)) {
+    if (initial || ready != old_ready || done != old_done || progress != room_progress(old)) {
         fill_tile(layer, 120, ROOM_PROGRESS_Y, 392, 32, 0);
         if (!ready)
             for (int index = 0; index < 5; ++index) {
                 int ink = index < progress;
-                fill_tile(layer, 184 + index * 56, ROOM_PROGRESS_Y + (ink ? 10 : 12),
+                if (done)
+                    fill_tile(layer, 120 + index * 80, ROOM_PROGRESS_Y, 72, 26, 0xff);
+                else
+                    fill_tile(layer, 184 + index * 56, ROOM_PROGRESS_Y + (ink ? 10 : 12),
                           40, ink ? 6 : 2, 0xff);
             }
         if (update_room_region(screen, layer, initial, 120, ROOM_PROGRESS_Y, 512, ROOM_PROGRESS_Y + 32) < 0)
@@ -1650,6 +1682,8 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
         int64_t now = milliseconds();
         if (view.panel == ROOM && room.deadline && (deadline < 0 || room.deadline < deadline))
             deadline = room.deadline;
+        if (view.panel == ROOM && timer.reminder && (deadline < 0 || timer.reminder < deadline))
+            deadline = timer.reminder;
         int64_t next_timer = view.panel == ROOM ? timer_wake(&timer, now) :
                              (timer.deadline ? timer.deadline : -1);
         if (next_timer >= 0 && (deadline < 0 || next_timer < deadline))
@@ -1900,6 +1934,12 @@ static int display_loop(const struct screen *screen, int touch_fd, int keys_fd,
         if (panel == ROOM) {
             int waiting = (demo ? pose : last_online_pose) == ATTENTION_POSE;
             struct room_motion next = next_room_motion(pet, room, view, updated, now);
+            if (timer.reminder && now >= timer.reminder) {
+                timer.reminder = 0;
+                if (pet && view.panel == ROOM && view.stage == updated.stage &&
+                    room_done(updated.stage) && next.frame == ROOM_MOTION_FRAMES - 1)
+                    next.frame = ROOM_MOTION_FRAMES;
+            }
             int scene_changed = view.panel != ROOM || next.scene != room.scene || next.frame != room.frame;
             if (paint_room(screen, directory, room_atlas, room_layer, pet, &room_motion_atlas,
                            next, scene_changed, view, updated, room_waiting, waiting) < 0)
